@@ -15,69 +15,93 @@
 // standalone_settings.h); the page only groups them. A setting the page does not group
 // still shows, under Tuning's "Other".
 //
-// Phones first: it is used from a phone in the car. Two gauges and two tiles a row from the
-// narrowest phone (320 px) up, four of each on a wide screen; every control at least 44 px
+// Phones first: it is used from a phone in the car. Live is TunerStudio-style readouts (the
+// number fills the tile, the tile's colour is the alarm), two a row on a phone, four on a wide
+// screen; the state is read about four times a second; every control at least 44 px
 // tall; text inputs at 16 px so iOS does not zoom in on them; the tabs scroll sideways.
 // tools/web_ui_preview.py builds the page with a simulated controller for GitHub Pages.
 namespace web_ui {
 
 const char kPage[] PROGMEM = R"HTML(<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#0c0f12"><title>Water/meth controller</title>
+<meta name="theme-color" content="#0c0d0e"><title>Water/meth controller</title>
 <style>
-:root{color-scheme:dark;--bg:#0c0f12;--panel:#151a1f;--panel2:#1b2128;--line:#262e37;--text:#e9eef2;--dim:#8b98a5;--ok:#35d07f;--warn:#f2b63d;--bad:#f2564d;--acc:#3fa9ff;--acc2:#7cc4ff}
-*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
-header{position:sticky;top:0;z-index:5;background:#0c0f12f2;border-bottom:1px solid var(--line);padding:10px 14px 0}
-.top{display:flex;align-items:center;gap:10px}.logo{width:28px;height:28px;border-radius:8px;background:radial-gradient(circle at 30% 30%,var(--acc2),var(--acc) 60%,#145c99);box-shadow:0 0 12px #3fa9ff55}
-.top h1{font-size:16px;margin:0;font-weight:650}.top .sub{color:var(--dim);font-size:12px}.pill{margin-left:auto;padding:4px 10px;border-radius:99px;font-size:12px;font-weight:700;background:var(--panel2);border:1px solid var(--line)}
-nav{display:flex;gap:2px;overflow-x:auto;margin-top:8px;scrollbar-width:none}nav::-webkit-scrollbar{display:none}
-nav button{background:none;border:0;border-bottom:2px solid transparent;color:var(--dim);padding:8px 12px;min-height:44px;font:inherit;font-size:15px;white-space:nowrap;cursor:pointer;border-radius:0}
-nav button.on{color:var(--text);border-bottom-color:var(--acc)}nav .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--bad);margin-left:5px;vertical-align:middle}
-main{max-width:860px;margin:auto;padding:10px}.tab{display:none}.tab.on{display:block}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
-.card h2{font-size:12px;margin:0 0 10px;color:var(--dim);font-weight:700;text-transform:uppercase;letter-spacing:.08em}
-.card h3{font-size:13px;margin:14px 0 4px;color:var(--acc2);font-weight:650}
-.hero{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.hero .st{font-size:26px;font-weight:800;line-height:1.15}.hero .why{color:var(--dim)}
-.hero .fault{color:var(--bad);font-weight:650;flex-basis:100%}.hero .fault:empty{display:none}.hero .grow{flex:1}
-.arm{min-width:120px;min-height:56px;padding:12px 18px;font-size:17px;font-weight:800;border-radius:12px}
-.gauges{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.g{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:8px 8px 10px;text-align:center}
-.g svg{width:100%;max-width:190px;display:block;margin:auto}.g .v{font-size:22px;font-weight:800;margin-top:-38px;font-variant-numeric:tabular-nums}.g .u{color:var(--dim);font-size:12px}.g .l{color:var(--dim);font-size:12px;margin-top:2px}
-.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
-.t{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 10px}.t span{display:block;color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.05em}.t b{font-size:17px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(110px,40%);gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}
-.row:first-child{border-top:0}.row small{display:block;color:var(--dim);font-size:12px}
-input,select{width:100%;min-height:44px;background:#0b0e11;color:var(--text);border:1px solid #33404c;border-radius:8px;padding:9px;font:inherit;font-size:16px}
-input:focus,select:focus{outline:2px solid var(--acc);border-color:transparent}
-.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
-button{background:#232b34;color:var(--text);border:1px solid #34404c;border-radius:10px;padding:10px 14px;min-height:44px;font:inherit;font-weight:600;cursor:pointer;touch-action:manipulation}
-button:active{transform:translateY(1px)}button.p{background:var(--acc);border-color:var(--acc);color:#04121f}button.d{background:#3a1715;border-color:var(--bad);color:#ffd6d3}
-button.ok{background:#0f3a24;border-color:var(--ok);color:#d5ffe8}button.sm{padding:6px 10px;font-size:13px}
-.note{color:var(--dim);font-size:13px;margin:6px 0}.bad{color:var(--bad)}.ok{color:var(--ok)}.warn{color:var(--warn)}
-.seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.seg button{padding:8px 4px;font-size:13px;line-height:1.2}.seg button.on{background:var(--acc);border-color:var(--acc);color:#04121f}
-.bar{height:10px;background:#0b0e11;border-radius:6px;overflow:hidden;border:1px solid var(--line)}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),var(--acc2))}
-.code{border:1px solid var(--line);border-left:4px solid var(--dim);border-radius:10px;padding:10px;margin-bottom:8px;background:var(--panel2)}
-.code.s2{border-left-color:var(--bad)}.code.s1{border-left-color:var(--warn)}.code .h{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.code .id{font-weight:800;font-family:ui-monospace,monospace}
-.code .now{font-size:11px;font-weight:800;color:#04121f;background:var(--warn);border-radius:5px;padding:1px 6px}.code .ff{color:var(--dim);font-size:12px;margin-top:4px}
-.slots{display:grid;grid-template-columns:1fr;gap:8px}.slot{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px}
-#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#000d;border:1px solid var(--line);padding:10px 16px;border-radius:10px;display:none;z-index:9}
+@font-face{font-family:Barlow;font-weight:600;font-display:swap;src:url(/f/b6.woff2) format('woff2')}
+@font-face{font-family:Barlow;font-weight:800;font-display:swap;src:url(/f/b8.woff2) format('woff2')}
+:root{color-scheme:dark;--bg:#111213;--panel:#1b1c1e;--panel2:#232528;--line:#2d3034;--line2:#3a3e43;--text:#e4e5e6;--dim:#999ea4;--faint:#6b7076;--acc:#f2a900;--ok:#6fae45;--warn:#d6c13a;--bad:#e0483e;
+ --ro:#8b8e91;--ro-on:#5f8f3c;--ro-w:#9a922c;--ro-a:#902b2b;--ro-x:#26282b;--ink:#191a1b;--f:Barlow,"Arial Narrow",system-ui,sans-serif}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
+header{position:sticky;top:0;z-index:5;background:#0c0d0e;border-bottom:1px solid var(--line);padding:env(safe-area-inset-top) 0 0}
+.top{display:flex;align-items:center;gap:10px;padding:8px 12px}.top h1{font:800 17px/1.1 var(--f);margin:0;text-transform:uppercase;letter-spacing:.04em}
+.top .sub{color:var(--dim);font:600 12px/1.3 var(--f);letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.top>div{min-width:0}
+.pill{margin-left:auto;padding:4px 9px;border-radius:2px;font:800 13px/1.2 var(--f);letter-spacing:.06em;background:var(--panel2);border:1px solid var(--line2);white-space:nowrap}
+nav{display:flex;overflow-x:auto;scrollbar-width:none;border-top:1px solid var(--line)}nav::-webkit-scrollbar{display:none}
+nav button{flex:none;background:none;border:0;border-bottom:3px solid transparent;border-radius:0;color:var(--dim);padding:10px 13px 8px;min-height:44px;font:600 15px/1 var(--f);text-transform:uppercase;letter-spacing:.06em;white-space:nowrap;cursor:pointer}
+nav button.on{color:var(--text);border-bottom-color:var(--acc);background:#18191b}nav .dot{display:inline-block;width:7px;height:7px;background:var(--bad);margin-left:6px;vertical-align:middle}
+main{max-width:900px;margin:auto;padding:8px 8px 24px}.tab{display:none}.tab.on{display:block}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:12px 13px;margin-bottom:8px}
+.card h2{font:800 14px/1.2 var(--f);margin:-12px -13px 10px;padding:8px 13px;color:var(--text);text-transform:uppercase;letter-spacing:.08em;background:var(--panel2);border-bottom:1px solid var(--line)}
+.card h3{font:600 14px/1.2 var(--f);margin:16px 0 4px;color:var(--acc);text-transform:uppercase;letter-spacing:.06em}
+/* Live: TunerStudio-style readouts. The number fills its tile; the tile's colour is the alarm. */
+.status{display:flex;gap:4px;margin-bottom:4px}
+.ro{container-type:inline-size;position:relative;background:var(--ro);color:var(--ink);border:2px solid #0b0b0c;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;min-width:0;overflow:hidden;aspect-ratio:1.6;padding:2px 4px}
+.ro b{font:800 37cqw/.9 var(--f);font-variant-numeric:tabular-nums;letter-spacing:-.02em;white-space:nowrap}
+.ro span{font:800 8.8cqw/1.1 var(--f);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;margin-top:3cqw}
+.ro.on{background:var(--ro-on)}.ro.w{background:var(--ro-w)}.ro.a{background:var(--ro-a)}.ro.x{background:var(--ro-x);color:#6f7378}
+.status .ro{flex:1;aspect-ratio:auto;min-height:92px;align-items:flex-start;text-align:left;padding:8px 12px}.status .ro b{font-size:13cqw;letter-spacing:0;text-transform:uppercase}.status .ro span{font-size:6cqw;margin:2px 0 0;white-space:normal;text-align:left}
+.gauges{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0;margin-bottom:8px;background:#0b0b0c}
+.arm{flex:none;width:34%;min-height:92px;border-radius:0;font:800 22px/1 var(--f);text-transform:uppercase;letter-spacing:.06em;border:2px solid #0b0b0c}
+.fault{color:#ffd9d7;background:#3a1514;border:1px solid #6e2622;border-radius:3px;padding:8px 11px;margin-bottom:4px;font-weight:600;font-size:14px}.fault:empty{display:none}
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.t{background:var(--panel2);border:1px solid var(--line);border-radius:2px;padding:7px 10px}.t span{display:block;color:var(--dim);font:600 12px/1.2 var(--f);text-transform:uppercase;letter-spacing:.06em}.t b{font:800 21px/1.2 var(--f);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(112px,42%);gap:12px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}
+.row:first-child{border-top:0}.lab{display:inline}
+.q{display:inline-grid;place-items:center;width:22px;height:22px;min-height:0;padding:0;margin:0 0 0 7px;border-radius:50%;background:#2c2f33;border:1px solid #4a4f55;color:var(--dim);font:800 13px/1 var(--f);vertical-align:1px;position:relative}
+.q:after{content:'';position:absolute;inset:-11px}.q.on{background:var(--acc);border-color:var(--acc);color:#1a1300}
+.help{background:#141517;border:1px solid var(--line);border-left:3px solid var(--acc);padding:4px 12px;margin:0 0 10px;font-size:13.5px;line-height:1.5}
+.help p{margin:7px 0}.help b{display:block;font:800 12px/1.3 var(--f);text-transform:uppercase;letter-spacing:.07em;color:var(--acc)}.row small{display:block;color:var(--dim);font-size:12px;margin-top:1px}
+input,select{width:100%;min-height:44px;background:#0d0e0f;color:var(--text);border:1px solid var(--line2);border-radius:2px;padding:9px 10px;font:600 17px var(--f);font-variant-numeric:tabular-nums}
+select{-webkit-appearance:none;appearance:none;padding-right:28px;font:600 16px var(--f);background-image:linear-gradient(45deg,transparent 50%,var(--dim) 50%),linear-gradient(135deg,var(--dim) 50%,transparent 50%);background-position:calc(100% - 15px) 50%,calc(100% - 10px) 50%;background-size:5px 5px;background-repeat:no-repeat}
+input[type=file]{padding:8px;font:14px system-ui;color:var(--dim)}
+input:focus,select:focus{outline:2px solid var(--acc);outline-offset:-1px;border-color:transparent}
+.btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}.btns button{flex:1 1 auto}
+button{background:#2c2f33;color:var(--text);border:1px solid #42464c;border-radius:2px;padding:9px 14px;min-height:44px;font:800 15px/1.1 var(--f);text-transform:uppercase;letter-spacing:.06em;cursor:pointer;touch-action:manipulation}
+button:active{filter:brightness(1.25)}button.p{background:var(--acc);border-color:var(--acc);color:#1a1300}button.d{background:#5a1c1a;border-color:#8a2d29;color:#ffe1de}
+button.ok{background:#2c4a1d;border-color:#4d7a33;color:#e6ffd9}button.sm{padding:6px 12px;font-size:13px;min-height:38px}
+.arm.p{background:var(--ro-on);border-color:#0b0b0c;color:var(--ink)}.arm.d{background:var(--ro-a);border-color:#0b0b0c;color:var(--ink)}
+.note{color:var(--dim);font-size:13px;margin:8px 0;line-height:1.5}.bad{color:var(--bad)}.ok{color:var(--ok)}.warn{color:var(--warn)}.acc{color:var(--acc)}
+.seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border:1px solid var(--line2)}
+.seg button{border:0;border-right:1px solid var(--line2);background:#16171a;color:var(--dim);font-size:13px;padding:8px 4px}.seg button:last-child{border-right:0}.seg button.on{background:var(--acc);color:#1a1300}
+.bar{height:10px;background:#0d0e0f;border:1px solid var(--line2)}.bar i{display:block;height:100%;background:var(--acc)}
+.code{border:1px solid var(--line);border-left:5px solid var(--faint);border-radius:2px;padding:9px 11px;margin-bottom:6px;background:var(--panel2)}
+.code.s2{border-left-color:var(--bad)}.code.s1{border-left-color:var(--warn)}.code .h{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.code .id{font:800 17px var(--f)}
+.code .now{font:800 11px/1.4 var(--f);letter-spacing:.08em;color:var(--ink);background:var(--warn);padding:0 6px}.code .ff{color:var(--dim);font-size:12px;margin-top:4px}
+.slots{display:grid;grid-template-columns:1fr;gap:6px}.slot{background:var(--panel2);border:1px solid var(--line);border-radius:2px;padding:10px}
+.savebar{position:sticky;bottom:0;z-index:6;display:flex;align-items:center;gap:10px;margin:0 auto;max-width:900px;padding:8px 12px calc(8px + env(safe-area-inset-bottom));background:#2a2200;border-top:2px solid var(--acc)}
+.savebar span{flex:1;font:800 15px var(--f);text-transform:uppercase;letter-spacing:.05em;color:var(--acc)}.savebar button{min-width:120px}
+#toast{position:fixed;left:50%;bottom:calc(76px + env(safe-area-inset-bottom));transform:translateX(-50%);max-width:calc(100% - 24px);background:#2c2f33;border:1px solid var(--line2);border-left:4px solid var(--acc);padding:10px 14px;display:none;z-index:9;font:600 15px var(--f)}
+.logbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.logbar button{flex:0 0 auto;min-width:130px}#logrec.on{background:var(--bad);border-color:var(--bad);color:#fff}
+#logrec.on:before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;background:#fff;margin-right:8px;vertical-align:1px;animation:blink 1s steps(2) infinite}@keyframes blink{50%{opacity:0}}
+.chk{display:flex;align-items:center;gap:8px;font:600 15px var(--f);text-transform:uppercase;letter-spacing:.04em;color:var(--dim);min-height:44px;cursor:pointer}.chk input{width:22px;height:22px;min-height:0;accent-color:var(--acc)}
+.pill.rec{color:var(--bad)!important;border-color:var(--bad)}
 .hide{display:none!important}
-.btns button{flex:1 1 auto}
-@media (min-width:700px){.gauges,.tiles{grid-template-columns:repeat(4,minmax(0,1fr))}.slots{grid-template-columns:repeat(2,1fr)}.btns button{flex:0 0 auto}}
+@media (max-width:359px){.row{grid-template-columns:1fr;gap:6px}}
+@media (min-width:700px){.gauges{grid-template-columns:repeat(4,minmax(0,1fr))}.tiles{grid-template-columns:repeat(4,minmax(0,1fr))}.slots{grid-template-columns:repeat(2,1fr)}.btns button{flex:0 0 auto}main{padding:12px}.status .ro b{font-size:7cqw}.status .ro span{font-size:2.4cqw}.arm{width:22%}}
 </style></head><body>
-<header><div class="top"><div class="logo"></div><div><h1>Water/meth controller</h1><div class="sub" id="ssid"></div></div><span class="pill" id="pill">...</span></div>
+<header><div class="top"><div><h1>Water/meth controller</h1><div class="sub" id="ssid"></div></div><span class="pill" id="pill">...</span></div>
 <nav id="nav"></nav></header>
 <main>
 <section class="tab" id="t-live">
- <div class="card"><div class="hero"><div class="grow"><div class="st" id="state">...</div><div class="why" id="hold"></div></div>
- <button class="arm p" id="arm">Arm</button><div class="fault" id="fault"></div></div></div>
+ <div class="status"><div class="ro" id="stbox"><b id="state">...</b><span id="hold"></span></div><button class="arm p" id="arm">Arm</button></div>
+ <div class="fault" id="fault"></div>
  <div class="gauges" id="gauges"></div>
- <div class="card" style="margin-top:12px"><div class="tiles" id="tiles"></div>
- <div class="btns"><button id="test">Test spray 3 s</button><button id="stop">Stop</button><button id="clear">Clear faults</button><button class="p" id="save">Save settings</button></div>
- <p class="note" id="unsaved"></p></div>
+ <div class="card"><div class="btns" style="margin-top:0"><button id="test">Test spray 3 s</button><button class="d" id="stop">Stop</button><button class="hide" id="clear">Clear faults</button></div></div>
+ <div class="card"><h2>Data log</h2><div class="logbar"><button id="logrec">Record</button><label class="chk"><input type="checkbox" id="logauto"> Auto: each boost pull</label></div>
+ <p class="note" id="lognote">Records every reading (4 a second) on this phone while the page is open and the screen on.</p>
+ <div class="btns"><button id="logmsl">Download .msl</button><button id="logcsv">Download CSV</button><button class="d" id="logclear">Clear</button></div></div>
 </section>
 <section class="tab" id="t-tune">
- <div class="card"><h2>Pump drive</h2><div id="g-drive"></div><p class="note"><b>Full-on pulses</b>: the pump runs at full pressure for part of each cycle, its on-time rising from the start-boost figure to the full-boost one: the best spray from an ordinary diaphragm pump. <b>PWM</b>: it runs continuously, its duty rising from the start-boost duty to the full-boost one, for pumps made for it.</p></div>
+ <div class="card"><h2>Pump drive</h2><div id="g-drive"></div></div>
  <div class="card"><h2>When to spray</h2><div id="g-when"></div></div>
  <div class="card"><h2>How much</h2><div id="g-much"></div></div>
  <div class="card"><h2>Hot air</h2><div id="g-hot"></div></div>
@@ -87,14 +111,14 @@ button.ok{background:#0f3a24;border-color:var(--ok);color:#d5ffe8}button.sm{padd
 <section class="tab" id="t-nozzle">
  <div class="card"><h2>Nozzle</h2><div id="g-nozzle"></div>
  <h3>From its rating</h3>
- <div class="row"><span>Nozzle rating<small>ml/min, as marked</small></span><select id="nzsize"><option>60</option><option>100</option><option>175</option><option>250</option><option>375</option><option>475</option><option>625</option><option>750</option><option>1000</option></select></div>
+ <div class="row"><span>Nozzle rating<small>ML/MIN, as marked</small></span><select id="nzsize"><option>60</option><option>100</option><option>175</option><option>250</option><option>375</option><option>475</option><option>625</option><option>750</option><option>1000</option></select></div>
  <div class="row"><span>How many nozzles</span><select id="nzcount"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
  <div class="btns"><button id="nzuse">Use the rating</button></div>
  <h3>Better: measure it</h3>
  <p class="note">Disarmed, engine off: put the nozzle in a cup, run a <b>test spray</b>, weigh what it caught (water: 1 g is 1 ml). With a line pressure transducer the board also records the pressure during the test, so the flow can be worked out from the pressure while driving.</p>
  <div class="row"><span>Test length</span><select id="nzsecs"><option>3</option><option>5</option></select></div>
  <div class="btns"><button id="nztest">Run test spray</button></div>
- <div class="row"><span>Caught in the test<small>grams</small></span><input id="nzgrams" inputmode="decimal"></div>
+ <div class="row"><span>Caught in the test<small>G (grams)</small></span><input id="nzgrams" inputmode="decimal"></div>
  <p class="note" id="nzpsi"></p>
  <div class="btns"><button class="p" id="nzmeasured">Use the measurement</button></div></div>
  <div class="card"><h2>Mix</h2><div id="g-mix"></div><div class="seg" style="margin-top:8px"><button data-mix="0">Water only</button><button data-mix="30">30 % methanol</button><button data-mix="50">50 / 50</button></div>
@@ -107,7 +131,7 @@ button.ok{background:#0f3a24;border-color:var(--ok);color:#d5ffe8}button.sm{padd
  <div class="card"><h2>Pressure input</h2>
  <div class="seg" id="pin"><button data-p="line">Line pressure transducer</button><button data-p="map">MAP sensor</button><button data-p="none">Nothing</button></div>
  <p class="note" id="pinnote"></p>
- <div id="p-line"><div class="row"><span>Transducer range<small>0.5-4.5 V, between the pump and the nozzle</small></span><select id="lrange"><option value="100">100 psi</option><option value="150">150 psi</option><option value="200">200 psi</option><option value="250">250 psi</option><option value="300">300 psi</option><option value="c">Other</option></select></div><div id="g-line"></div></div>
+ <div id="p-line"><div class="row"><span>Transducer range<small>0.5-4.5 V, between the pump and the nozzle</small></span><select id="lrange"><option value="100">100 PSI</option><option value="150">150 PSI</option><option value="200">200 PSI</option><option value="250">250 PSI</option><option value="300">300 PSI</option><option value="c">Other</option></select></div><div id="g-line"></div></div>
  <div id="p-map"><div id="g-map"></div></div></div>
  <div class="card"><h2>Solenoid valve</h2><div id="g-valve"></div><p class="note">A normally closed valve at the nozzle end of the line. It opens only while the pump runs and shuts the moment it stops, so nothing dribbles after a pulse, and a pump switch that fails shorted still cannot spray. With a lead time, after a stop the pump builds pressure against the shut valve first, so the first of the spray is fine mist, not a dribble. Between pulses the shut valve holds the pressure, so no lead is needed there.</p><div class="tiles" id="valvetiles"></div></div>
  <div class="card"><h2>Pump current</h2><div id="g-amps"></div><div class="tiles" id="amptiles"></div><p class="note">Measured on every pass (0.1 V per amp). The board stops the pump on a short (over 25 A), over the limit for 0.3 s, no current after 0.6 s (not connected), or current with the pump off (switch stuck on). The typical figure is this pump's own at full drive: a clogging filter or nozzle draws more, a worn pump less.</p></div>
@@ -133,7 +157,7 @@ button.ok{background:#0f3a24;border-color:var(--ok);color:#d5ffe8}button.sm{padd
  <input type="file" id="fw" accept=".bin"><div class="btns"><button id="upload">Install</button></div><p class="note" id="upnote"></p></div>
  <div class="card"><h2>Since start-up</h2><p class="note" id="since"></p></div>
 </section>
-</main><div id="toast"></div>
+</main><div class="savebar hide" id="savebar"><span id="unsaved">Unsaved changes</span><button class="p" id="save">Save settings</button></div><div id="toast"></div>
 <script>
 const $=id=>document.getElementById(id);let meta=null,last=null,info={},codesSeen=-1,tab='live';
 const TABS=[['live','Live'],['tune','Tuning'],['nozzle','Nozzle & fluid'],['hw','Hardware'],['engine','Engine'],['diag','Diagnostics'],['sys','System']];
@@ -144,48 +168,65 @@ const GROUPS={drive:['pump_drive'],when:['start_psi','full_psi','min_rpm','early
  tankswitch:['tank_switch_closed_when_low','tank_protection'],engine:['source','ecu','base_id','bitrate','listen_only'],wifi:['wifi_always']};
 const HIDDEN=['armed','map_from','line_sensor_psi'];
 const PULSE_ONLY=['cycle_ms','on_start_ms','on_full_ms','ramp_ms'],PWM_ONLY=['pwm_min_pct','pwm_max_pct'];
+const KPA=0.1450377;   // PSI per kPa: every pressure is shown in PSI
+const UNITS={psi:'PSI',rpm:'RPM',ms:'MS',s:'SEC',C:'°F',L:'L',A:'A','%':'%','kbit/s':'KBIT/S',kPa:'PSI'};
+const cToF=c=>c*1.8+32;
+// The board keeps kPa and °C; the page shows PSI and °F. to: board to shown; from: shown to board.
+function conv(s){if(s.unit==='kPa')return{to:x=>+(x*KPA).toFixed(1),from:x=>(x/KPA).toFixed(1)};
+ if(s.unit==='C'){const off=/0 = off/.test(s.label);return{to:x=>off&&+x===0?0:Math.round(cToF(x)),from:x=>off&&+x===0?0:((x-32)/1.8).toFixed(1)}}return null}
+const unitOf=s=>UNITS[s.unit]!==undefined?UNITS[s.unit]:s.unit.toUpperCase();
+const HELP={"pump_drive":["How the pump is driven. Full-on pulses: the pump runs at full pressure for part of each cycle, and the share it runs rises with boost. PWM: the pump runs all the time at a duty that rises with boost.","Full-on pulses for an ordinary diaphragm pump (most kits). PWM only for a pump made for it.","Pulses give the best atomisation from a normal pump, because the nozzle always sees full pressure. PWM on a pump not made for it gives a weak, dribbling spray at low duty."],"start_psi":["Boost at which spraying begins. Below it the pump stays off; it stops again a little under this figure.","3 to 6 PSI on most street setups; 1 to 3 PSI for an early, gentle start.","Lower: sprays sooner, more fluid used in light-boost driving. Higher: saves fluid, but the first part of every pull gets none."],"full_psi":["Boost at which spraying reaches its most (the full-boost on-time or duty). Between start and full boost it rises in a straight line.","Your peak boost, or 1 to 2 PSI under it: e.g. 18 for an 18 PSI tune.","Lower: full spray earlier in the pull (richer and cooler mid-range). Higher: a slower ramp, less fluid at part boost. Overboost protection sits 3.5 and 5 PSI above this figure."],"min_rpm":["Engine speed below which the board will not spray, however much boost. Keeps it from spraying while lugging at low RPM.","2000 to 3000 RPM. 0 turns the check off.","Lower: sprays in low-RPM boost (more chance of puddling, quench on a small engine). Higher: nothing until the engine is well into its power band."],"early_rpm":["Above this engine speed, with the throttle wide open but not yet in boost, spraying starts early, before the turbo spools.","3000 to 4500 RPM; 0 = off. The throttle must be open (manifold near atmospheric): coasting at high RPM never triggers it.","Lower: sprays earlier in every hard pull (more fluid used). Higher or off: spraying waits for start boost."],"min_air_c":["Air before the nozzle colder than this blocks spraying. Cold dense air needs no cooling, and water in cold air can hurt combustion.","0 (off) for most; 40 to 60 °F if you drive in winter. Needs the pre-injection temperature sensor.","Higher: no spraying on cool days. 0: sprays at any air temperature."],"cycle_ms":["Length of one pulse cycle (full-on pulses only). The pump runs for part of each cycle and rests for the rest.","3000 to 5000 MS (3 to 5 seconds).","Shorter: steadier flow but more pump starts (more wear on the motor). Longer: fewer starts, but the flow comes in bigger lumps. The pump always runs at least 0.5 s and rests at least 0.5 s, or runs continuously."],"on_start_ms":["How long the pump runs in each cycle at start boost (full-on pulses).","About a quarter of the cycle: 1000 MS in a 4000 MS cycle. At least 500 MS.","Higher: more fluid at low boost. Lower: less, but under 500 MS the pump cannot run at all."],"on_full_ms":["How long the pump runs in each cycle at full boost. Equal to the cycle length means continuous spraying at full boost.","Half the cycle to all of it: 2000 to 4000 MS in a 4000 MS cycle.","Higher: more fluid at full boost (richer and cooler; too much can misfire or slow the car). Lower: less fluid at the top. Tune it with the nozzle size to reach your target share of fuel."],"ramp_ms":["How much longer each cycle's pump run may be than the one before, so the spray builds up over a few cycles instead of all at once.","250 to 1000 MS; 0 = jumps straight to the full on-time.","Lower: a gentler start into a pull (less risk of a sudden misfire). Higher or 0: full spray sooner."],"pwm_min_pct":["PWM drive: the pump's duty at start boost, which must be the lowest at which the nozzle still sprays properly.","20 to 35 % for most PWM pumps; check the spray pattern at this duty.","Too low: the nozzle dribbles instead of misting. Higher: more fluid at low boost."],"pwm_max_pct":["PWM drive: the pump's duty at full boost.","50 to 100 %, to suit the nozzle and how much fluid you want at the top.","Higher: more fluid at full boost. Lower: less."],"hot_from_c":["Air before the nozzle hotter than this adds spraying, even at low boost: the on-time rises from the start-boost figure here to the full-boost one at the next setting.","130 to 160 °F if you want heat-soak protection; 0 = off. Needs the pre-injection temperature sensor.","Lower: sprays more often on hot days. 0: temperature never adds spray."],"hot_full_c":["Air temperature at which hot air asks for the full-boost on-time.","180 to 200 °F; must be above the setting above.","Lower: reaches full spray sooner as the intake heats. Higher: a gentler rise."],"max_spray_s":["Longest the board will spray without a break. A spray budget: it fills while spraying and drains while not.","10 to 20 SEC: longer than any real pull, shorter than a stuck sensor would run.","Higher: long pulls (track, towing) keep spraying. Lower: protects the engine and the tank if something reads boost wrongly, but may cut a long pull short."],"rest_s":["After the longest spray, how long it rests before it may spray again.","5 to 10 SEC; 0 = no time limit at all.","Higher: more protection, a longer gap after a very long pull. 0: the time limit is off."],"max_dose_pct":["The most fluid allowed, as a share of the engine's estimated fuel flow (from RPM, manifold pressure and the engine size). A safety cap against too much water at low airflow.","10 to 20 % of fuel for water/meth; 0 = off (needs engine speed from CAN).","Lower: never over-sprays at part throttle, but may hold back at full load. Higher: more freedom, more risk of a drowned misfire."],"overboost_assist":["When boost goes 3.5 PSI past full boost (overboost: a stuck wastegate, a boost leak in reverse), spray at about 85 % regardless of the curve, for extra cooling and fuel.","Yes if you want the extra protection. At 5 PSI past full boost the board latches an overboost fault and stops until it is cleared.","Yes: overboost brings heavy spray. No: the normal curve only."],"engine_l":["Engine size, so the dose limit can estimate fuel flow.","Your engine's displacement: e.g. 2.3 L, 5.0 L.","Set it right: smaller than the real engine makes the dose limit too tight; larger lets more fluid through."],"meth_pct":["How much methanol is in the tank, by volume (the rest water). Used for the flow and dose figures.","0 (water only), 30 or 50 %. Above about 50 % is a fire risk.","More methanol: more fuel and cooling, more octane; less freezing in winter."],"nozzle_ml_min":["The nozzle's flow, all nozzles together, at full pump pressure: the base of every flow and fluid figure.","As marked on the nozzle (e.g. 175 or 375 ML/MIN), or better, measured with a test spray into a cup.","It changes no spraying, only the figures: flow, the fluid count and the dose limit. Set it right for those to be right."],"nozzle_rated_psi":["The line pressure when the nozzle flow was measured. With a line pressure transducer, the board then works the flow out from the pressure while driving.","Filled in by the measured test spray; 0 = not known.","Wrong: flow from pressure is off. 0: flow comes from the nozzle figure alone."],"tank_l":["Tank size, for the fluid count (how much is left).","Your tank: e.g. 1 to 5 L. 0 = no fluid count.","Only the count: set it, then press Tank filled after a refill."],"map_sensor":["Which MAP sensor is on the pressure input, when manifold pressure comes from a sensor instead of CAN.","The one fitted; 'Your own two points' for any other, with its pressure at 0.5 V and 4.5 V below.","Wrong sensor: boost reads wrong, so spraying starts at the wrong boost."],"map_at_05v":["Your own MAP sensor: the pressure it reads at 0.5 V (absolute).","From the sensor's data sheet: often 1 to 3 PSI.","Sets the bottom of the sensor's scale: wrong, and every boost reading is off."],"map_at_45v":["Your own MAP sensor: the pressure it reads at 4.5 V (absolute).","From the data sheet: about 29 PSI for a 2-bar, 44 for a 3-bar sensor.","Sets the top of the scale: wrong, and boost reads high or low."],"baro":["Air pressure where you are, used for boost when nothing measures it (boost = manifold minus this).","14.7 PSI at sea level; about 12.2 at 5000 ft. The board learns it from the sensor at key-on when it can.","Too high: boost reads low (spraying starts late). Too low: boost reads high."],"line_min_psi":["Line pressure must reach at least this while spraying; less means a leak, an empty tank or a dead pump, and the board stops with a fault.","About half your normal line pressure: e.g. 60 PSI for a 150 PSI pump. 0 = no check.","Higher: catches problems sooner but may false-trip. Lower: fewer trips, later warning."],"line_max_psi":["Line pressure above this means a blocked nozzle or filter; the board stops with a fault.","A little over normal: e.g. 200 PSI for a 150 PSI pump. 0 = no check.","Lower: catches a clog sooner but may false-trip. Higher: later warning."],"valve_lead_ms":["After a stop, the pump builds pressure against the shut valve this long before the valve opens, so the first of the spray is fine mist, not a dribble.","50 to 150 MS; 0 = the valve opens with the pump.","Longer: a cleaner first spray, a little later. Between pulses no lead is needed (the shut valve holds the pressure)."],"pump_amps_max":["Pump current limit: over it for 0.3 s at full drive and the board stops the pump (a short over 25 A stops it at once).","About 1.5 times the pump's own full-drive current (shown as Typical on the Hardware tab), at most 10 A.","Lower: protects a weak pump or wiring, may trip on a cold start. Higher: fewer trips, less protection."],"tank_switch_closed_when_low":["Which way the tank level switch works: does it close when the tank is low, or when it is full?","As your switch: most float switches close when low.","Wrong: the board thinks the tank is empty when it is full."],"tank_protection":["A low tank stops spraying (and sets a code), so the pump never runs dry.","Yes, if a tank switch is fitted.","No: the pump keeps running on an empty tank (it can overheat), and the engine loses its spray without warning."],"source":["Where engine speed and manifold pressure come from on CAN: an ECU's own broadcast, or by asking the car over OBD-II.","OBD-II for most cars; ECU broadcast for an aftermarket ECU (MegaSquirt, Haltech, ...); Nothing with a MAP sensor alone.","Nothing: no engine speed, so no RPM gate and no dose limit."],"ecu":["Which ECU's broadcast to read, when the source is an ECU's CAN broadcast.","Your ECU.","Wrong: no engine data, or wrong data."],"base_id":["The CAN ID the ECU's broadcast starts at, if you changed it in the ECU.","0 = the ECU's default (most setups).","Wrong: nothing heard from the ECU."],"bitrate":["The CAN bus speed.","0 = the ECU's own (most setups); OBD-II cars are 500 KBIT/S.","Wrong: nothing heard, and the bus errors."],"listen_only":["Only listen to the ECU, never acknowledge or send anything on its bus.","Yes for an ECU broadcast on a working car bus. OBD-II needs No (it must ask). CAN firmware updates need No.","No: the board joins the bus (needed if it is the only other node, or to ask OBD-II)."],"wifi_always":["Keep the board's Wi-Fi on all the time. Otherwise it goes off 15 minutes after power-up unless a phone is connected.","No (off after 15 minutes) for the car; Yes while tuning on the bench.","Yes: the page is always there, the access point always visible."]};
 const SOURCES=['Nothing (a MAP sensor only)','An ECU\'s CAN broadcast','OBD-II (most cars)','OBD-II, 29-bit IDs'];
 function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',2600)}
 async function post(url,data){const r=await fetch(url,{method:'POST',body:new URLSearchParams(data)}).catch(()=>null);const j=r?await r.json().catch(()=>({ok:0,problem:'no answer'})):{ok:0,problem:'no connection'};if(!j.ok)toast(j.problem||'refused');return j}
 function choices(s){if(s.name==='source')return SOURCES;if(s.name==='pump_drive')return['Full-on pulses (most pumps)','PWM: duty rises with boost'];
  if(s.name==='ecu')return meta.ecus.map(e=>e.label+(e.status==='car'?'':' (from its document)'));if(s.name==='map_sensor')return[...meta.maps,'Your own two points'];
  if(s.max===1&&s.min===0)return['No','Yes'];return null}
-function field(s){if(!s)return'';const c=choices(s);const lim=c?'':`${s.min/s.div}-${s.max/s.div}`;const help=`<small>${[s.unit,lim].filter(Boolean).join(' · ')}</small>`;
- const input=c?`<select data-name="${s.name}">${c.map((t,i)=>`<option value="${i}">${t}</option>`).join('')}</select>`:`<input data-name="${s.name}" inputmode="decimal" type="text">`;
- return `<div class="row" data-row="${s.name}"><span>${s.label}${help}</span>${input}</div>`}
-const set=(name,value)=>post('/api/set',{name,value}).then(j=>{if(j.ok){toast((info[name]?info[name].label:name)+': '+(j.applied/(info[name]?info[name].div:1)));poll()}return j});
+function field(s){if(!s)return'';const c=choices(s),cv=conv(s),r=x=>cv?cv.to(x):+x.toFixed(3);const lim=c?'':`${r(s.min/s.div)}-${r(s.max/s.div)}`;const help=`<small>${[unitOf(s),lim].filter(Boolean).join(' · ')}</small>`;
+ const input=c?`<select data-name="${s.name}">${c.map((t,i)=>`<option value="${i}">${t}</option>`).join('')}</select>`:`<input data-name="${s.name}"${cv?' data-conv="1"':''} inputmode="decimal" type="text">`;
+ const label=c?s.label.replace(/\s*\([^)]*\d[^)]*\)\s*$/,''):s.label;  // a choice list shows its own options: drop "(0 ..., 1 ...)"
+ const h=HELP[s.name],q=h?`<button class="q" data-help="${s.name}" aria-label="What is this?" aria-expanded="false">?</button>`:'';
+ return `<div class="row" data-row="${s.name}"><span><span class="lab">${label}${q}</span>${help}</span>${input}</div>`
+  +(h?`<div class="help hide" id="h-${s.name}" data-row="${s.name}"><p><b>What it is</b>${h[0]}</p><p><b>Typical</b>${h[1]}</p><p><b>Changing it</b>${h[2]}</p></div>`:'')}
+const set=(name,value)=>post('/api/set',{name,value}).then(j=>{const i=info[name];if(j.ok){const x=j.applied/(i?i.div:1);toast((i?i.label:name)+': '+(i&&conv(i)?conv(i).to(x):x)+(i&&unitOf(i)?' '+unitOf(i):''));poll()}return j});
 function build(){meta.tune.concat(meta.own).forEach(s=>info[s.name]=s);const used=new Set(HIDDEN);
  for(const [g,names] of Object.entries(GROUPS)){const el=$('g-'+g);if(!el)continue;el.innerHTML=names.map(n=>{used.add(n);return field(info[n])}).join('')}
  const other=Object.keys(info).filter(n=>!used.has(n));$('g-other').innerHTML=other.map(n=>field(info[n])).join('');$('c-other').classList.toggle('hide',!other.length);
  $('ssid').textContent=meta.ssid+' · 192.168.4.1';$('build').textContent=meta.build;
- document.querySelectorAll('[data-name]').forEach(e=>e.addEventListener('change',()=>set(e.dataset.name,e.value)));
+ document.addEventListener('click',e=>{const b=e.target.closest('[data-help]');if(!b)return;e.preventDefault();const p=$('h-'+b.dataset.help),open=p.classList.toggle('hide');b.classList.toggle('on',!open);b.setAttribute('aria-expanded',String(!open))});
+ document.querySelectorAll('[data-name]').forEach(e=>e.addEventListener('change',()=>set(e.dataset.name,e.dataset.conv?conv(info[e.dataset.name]).from(parseFloat(e.value)):e.value)));
  $('nav').innerHTML=TABS.map(([k,t])=>`<button data-tab="${k}">${t}${k==='diag'?'<span class="dot hide" id="diagdot"></span>':''}</button>`).join('');
- document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>show(b.dataset.tab));show(location.hash.slice(1)||'live')}
+ document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>show(b.dataset.tab));show('live')}
 function show(k){if(!TABS.some(t=>t[0]===k))k='live';tab=k;history.replaceState(null,'','#'+k);document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('on',t.id==='t-'+k));
- document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('on',b.dataset.tab===k));if(k==='diag')loadCodes();if(k==='sys')loadSlots()}
+ document.querySelectorAll('[data-tab]').forEach(b=>{b.classList.toggle('on',b.dataset.tab===k);if(b.dataset.tab===k)b.scrollIntoView({inline:'center',block:'nearest'})});if(k==='diag')loadCodes();if(k==='sys')loadSlots()}
 const f=(v,d=1)=>v===null||v===undefined||isNaN(v)?'-':Number(v).toFixed(d);
-function arc(frac,color){const a0=-210,a1=30,r=70,cx=90,cy=86;const pt=a=>[cx+r*Math.cos(a*Math.PI/180),cy+r*Math.sin(a*Math.PI/180)];
- const p=(a,b)=>{const[x0,y0]=pt(a),[x1,y1]=pt(b);return`M${x0} ${y0}A${r} ${r} 0 ${b-a>180?1:0} 1 ${x1} ${y1}`};frac=Math.max(0,Math.min(1,frac||0));
- return`<svg viewBox="0 0 180 120"><path d="${p(a0,a1)}" stroke="#262e37" stroke-width="12" fill="none" stroke-linecap="round"/>${frac>0.005?`<path d="${p(a0,a0+(a1-a0)*frac)}" stroke="${color}" stroke-width="12" fill="none" stroke-linecap="round"/>`:''}</svg>`}
-function gauge(label,value,unit,frac,color,sub){return`<div class="g">${arc(frac,color)}<div class="v">${value}</div><div class="u">${unit}</div><div class="l">${label}${sub?' · '+sub:''}</div></div>`}
+// A readout tile, TunerStudio style: c is '' (normal), 'on' (working), 'w' (warning), 'a' (alarm), 'x' (no reading).
+const ro=(label,value,c='')=>`<div class="ro ${c}"><b>${value}</b><span>${label}</span></div>`;
+const lvl=(x,warn,alarm)=>x>=alarm?'a':x>=warn?'w':'';
 const tile=(l,v,c='')=>`<div class="t"><span>${l}</span><b class="${c}">${v}</b></div>`;
-function render(s){last=s;const v=s.values,st=s.state;
- $('state').textContent=st[0].toUpperCase()+st.slice(1);$('state').className='st '+(st==='fault'?'bad':st==='spraying'||st==='pump test'||st==='armed'?'ok':'');
- $('pill').textContent=st.toUpperCase();$('pill').style.color=st==='fault'?'var(--bad)':st==='not armed'?'var(--dim)':'var(--ok)';
- $('hold').textContent=st==='armed'||st==='not armed'?s.hold:'';$('fault').textContent=s.fault;
+function render(s){last=s;logSample(s);const v=s.values,st=s.state;
+ $('state').textContent=st;$('stbox').className='ro '+(st==='fault'?'a':st==='spraying'||st==='pump test'?'on':st==='armed'?'w':'');
+ $('pill').textContent=st.toUpperCase();$('pill').style.color=st==='fault'?'var(--bad)':st==='not armed'?'var(--dim)':st==='armed'?'var(--warn)':'var(--ok)';
+ $('hold').textContent=st==='armed'||st==='not armed'?s.hold:st==='fault'?'see below':'';$('fault').textContent=s.fault;
  $('arm').textContent=s.armed?'Disarm':'Arm';$('arm').className='arm '+(s.armed?'d':'p');
- const full=v.full_psi||20,lineMax=v.line_sensor_psi||250,nz=v.nozzle_ml_min||1;
- $('gauges').innerHTML=gauge('Boost',s.map_ok?f(s.boost_psi):'-','psi',(s.boost_psi||0)/(full*1.25),s.boost_psi>=v.start_psi?'var(--ok)':'var(--acc)',s.map_ok?'start '+v.start_psi:'no reading')
-  +(v.map_from==1||!v.line_sensor_psi?'':gauge('Line pressure',s.line_psi===null?'-':f(s.line_psi,0),'psi',(s.line_psi||0)/lineMax,'var(--acc2)',s.line_psi===null?'no reading':''))
-  +gauge('Flow',f(s.flow.ml_min,0),'ml/min',s.flow.ml_min/(nz*1.2),'#9b7cff',s.flow.ml_min>0?(s.flow.from_line?'from pressure':'nozzle figure'):'')
-  +gauge('Pump',f(s.duty,0)+'%',f(s.amps,1)+' A',s.duty/100,s.duty>0?'var(--ok)':'var(--acc)',s.valve_open?'valve open':'valve shut');
- const left=s.flow.left_ml;
- $('tiles').innerHTML=tile('Engine',s.rpm_ok?s.rpm+' rpm':'-',s.rpm_ok?'':'warn')+tile('Manifold',s.map_ok?f(s.map_kpa)+' kPa':'-',s.map_ok?'':'warn')
-  +tile('Barometer',f(s.baro_kpa)+(s.baro_learned?'':' *'))+tile('Air',s.pre_c===null?(s.ecu_iat===null?'-':f(s.ecu_iat)+' °C ecu'):f(s.pre_c)+' °C')
-  +tile('Supply',f(s.supply_v)+' V',s.supply_v<10.5||s.supply_v>16.5?'warn':'')+tile('Tank',s.tank_low?'LOW':left>=0?f(left/1000,2)+' L':'OK',s.tank_low?'bad':'ok')
-  +(v.pump_drive==1?tile('PWM duty',f(s.duty,0)+' %'):tile('Pulse',s.on_ms?s.on_ms+' / '+s.cycle_ms+' ms':'-'))+tile('Used this drive',f(s.flow.drive_ml,0)+' ml');
- const pwm=v.pump_drive==1;document.querySelectorAll('[data-row]').forEach(r=>{const n=r.dataset.row;if(PULSE_ONLY.includes(n)||PWM_ONLY.includes(n))r.classList.toggle('hide',PWM_ONLY.includes(n)!==pwm)});
- $('unsaved').textContent=s.unsaved?'Changed settings are not saved yet: Save settings keeps them through power cycles.':'';
+
+ const left=s.flow.left_ml,line=v.map_from!=1&&v.line_sensor_psi>0,amax=v.pump_amps_max||10,sv=s.supply_v;
+ const tiles=[ro('Boost (PSI)',s.map_ok?f(s.boost_psi):'--',!s.map_ok?'x':s.boost_psi>(v.full_psi||20)*1.15?'w':s.boost_psi>=v.start_psi?'on':''),
+  ro('Engine Speed (RPM)',s.rpm_ok?s.rpm:'--',s.rpm_ok?'':'x'),
+  ro(s.pre_c===null&&s.ecu_iat!==null?'Intake Temp (°F)':'Pre-Inj Temp (°F)',s.pre_c===null?(s.ecu_iat===null?'--':f(cToF(s.ecu_iat),0)):f(cToF(s.pre_c),0),s.pre_c===null&&s.ecu_iat===null?'x':lvl(s.pre_c===null?s.ecu_iat:s.pre_c,v.hot_from_c||45,v.hot_full_c||70)),
+  ro('Post-Inj Temp (°F)',s.post_c===null||s.post_c===undefined?'--':f(cToF(s.post_c),0),s.post_c===null||s.post_c===undefined?'x':s.pre_c!==null&&s.post_c<s.pre_c-2?'on':''),
+  line?ro('Line Pressure (PSI)',s.line_psi===null?'--':f(s.line_psi,0),s.line_psi===null?'x':s.line_psi>v.line_max_psi||(s.duty>0&&s.line_psi<v.line_min_psi&&s.on_ms!==0)?'a':s.line_psi>v.line_max_psi*0.9?'w':s.duty>0?'on':''):'',
+  ro('Flow (ML/MIN)',f(s.flow.ml_min,0),s.flow.ml_min>0?'on':''),
+  ro(v.pump_drive==1?'Pump PWM (%)':'Pump Duty (%)',f(s.duty,0),s.duty>0?'on':''),ro('Pump Current (A)',f(s.amps,1),lvl(s.amps,amax*0.8,amax)),
+  ro('Supply (V)',f(sv),sv<10.5||sv>16.5?'a':sv<11.5||sv>15.5?'w':''),
+  ro('Tank Left (L)',s.tank_low?'LOW':left>=0?f(left/1000,2):'--',s.tank_low?'a':left>=0&&left<s.flow.tank_ml*0.15?'w':left>=0?'':'x'),
+  v.pump_drive==1?'':ro('Pulse On (MS)',s.on_ms?s.on_ms:'0',s.on_ms?'on':''),ro('Used This Drive (ML)',f(s.flow.drive_ml,0)),
+  ro('Fault Codes',s.codes.faults+s.codes.warnings,s.codes.faults?'a':s.codes.warnings?'w':''),
+  ro('Spray Time (SEC)',f(s.wd.run_ms/1000,1),s.wd.run_ms>s.wd.run_limit_ms*0.8?'w':'')].filter(Boolean);
+ if(tiles.length%2)tiles.pop();   // An even count: the grid never ends on a hole
+ $('gauges').innerHTML=tiles.join('');
+ const pwm=v.pump_drive==1;document.querySelectorAll('.row[data-row]').forEach(r=>{const n=r.dataset.row;if(PULSE_ONLY.includes(n)||PWM_ONLY.includes(n)){const off=PWM_ONLY.includes(n)!==pwm;r.classList.toggle('hide',off);if(off){const h=$('h-'+n);if(h)h.classList.add('hide')}}});
+ $('savebar').classList.toggle('hide',!s.unsaved);$('clear').classList.toggle('hide',!s.fault);
  const c=s.can;$('source').innerHTML=!c.up?'<span class="bad">CAN not running.</span>':c.bus_off?'<span class="bad">CAN bus-off: check CAN H / CAN L and the speed.</span>'
   :(v.source==0?'No engine data on CAN: a MAP sensor alone, so no engine-speed gate and no dose limit.':c.frames?`<span class="ok">Hearing the engine: ${c.frames} frames, last ${c.age_ms} ms ago.</span>`
   :'<span class="warn">Nothing heard from the engine yet. Check the wiring, the ECU and the CAN speed; for OBD-II, the ignition must be on.</span>')+` ${c.kbit} kbit/s${c.listen?', listening only':''}.`
@@ -193,10 +234,10 @@ function render(s){last=s;const v=s.values,st=s.state;
  const mode=v.map_from==1?'map':v.line_sensor_psi>0?'line':'none';document.querySelectorAll('#pin [data-p]').forEach(b=>b.classList.toggle('on',b.dataset.p===mode));
  $('p-line').classList.toggle('hide',mode!=='line');$('p-map').classList.toggle('hide',mode!=='map');
  if(document.activeElement!==$('lrange'))$('lrange').value=[100,150,200,250,300].includes(v.line_sensor_psi)?String(v.line_sensor_psi):'c';
- $('pinnote').innerHTML=mode==='line'?(s.line_psi===null?'<span class="warn">No reading from the transducer: check its wiring (5 V, signal, ground).</span>':`Reading ${f(s.line_psi,0)} psi. Pressure checks and the flow from pressure are on.`)
+ $('pinnote').innerHTML=mode==='line'?(s.line_psi===null?'<span class="warn">No reading from the transducer: check its wiring (5 V, signal, ground).</span>':`Reading ${f(s.line_psi,0)} PSI. Pressure checks and the flow from pressure are on.`)
   :mode==='map'?'Manifold pressure from the sensor; engine speed still from CAN. No line pressure checks.':'No sensor on the pressure input: no line pressure checks, and flow is taken from the nozzle figure.';
- $('nzpsi').innerHTML=s.flow.test_psi!==null?`Line pressure in the last test: <b>${f(s.flow.test_psi,0)} psi</b>. It is stored with the measurement.`:(mode==='line'?'The last test\'s line pressure shows here once one has run.':'');
- $('fluid').innerHTML=tile('Flow now',f(s.flow.ml_min,0)+' ml/min')+tile('Used since filled',f(s.flow.used_ml/1000,2)+' L')+tile('Left',left>=0?f(left/1000,2)+' L':'set the tank size',left>=0&&left<s.flow.tank_ml*0.15?'warn':'')+tile('This drive',f(s.flow.drive_ml,0)+' ml');
+ $('nzpsi').innerHTML=s.flow.test_psi!==null?`Line pressure in the last test: <b>${f(s.flow.test_psi,0)} PSI</b>. It is stored with the measurement.`:(mode==='line'?'The last test\'s line pressure shows here once one has run.':'');
+ $('fluid').innerHTML=tile('Flow now',f(s.flow.ml_min,0)+' ML/MIN')+tile('Used since filled',f(s.flow.used_ml/1000,2)+' L')+tile('Left',left>=0?f(left/1000,2)+' L':'set the tank size',left>=0&&left<s.flow.tank_ml*0.15?'warn':'')+tile('This drive',f(s.flow.drive_ml,0)+' ml');
  $('tankbar').style.width=(left>=0&&s.flow.tank_ml>0?Math.round(100*left/s.flow.tank_ml):0)+'%';
  $('valvetiles').innerHTML=tile('Valve',s.valve_open?'OPEN':'shut',s.valve_open?'ok':'')+tile('Pump',f(s.duty,0)+' %');
  $('amptiles').innerHTML=tile('Now',f(s.amps,2)+' A')+tile('Typical at full',s.amps_avg===null?'not yet':f(s.amps_avg,2)+' A')+tile('Peak',f(s.amps_peak,2)+' A');
@@ -209,15 +250,18 @@ function render(s){last=s;const v=s.values,st=s.state;
  $('wifinote').innerHTML=s.wifi_default?'<span class="warn">Still on the default password "watermeth": set your own.</span>':'Your own password is set.';
  $('since').textContent=`Up ${s.uptime_s} s (power-up ${k.power_ups}); last reset: ${s.reset}; crashes this ignition cycle: ${s.crashes}; pump faults: ${s.trips}.`;
  if(s.upload)$('upnote').textContent=s.upload;
- document.querySelectorAll('[data-name]').forEach(e=>{if(document.activeElement===e)return;const x=v[e.dataset.name];if(x!==undefined)e.value=String(x)})}
-async function poll(){try{const r=await fetch('/api/state');render(await r.json())}catch(e){$('state').textContent='No connection';$('pill').textContent='OFFLINE'}}
+ document.querySelectorAll('[data-name]').forEach(e=>{if(document.activeElement===e)return;const x=v[e.dataset.name];if(x!==undefined)e.value=e.dataset.conv?String(conv(info[e.dataset.name]).to(x)):String(x)})}
+async function poll(){const c=new AbortController(),t=setTimeout(()=>c.abort(),1500);
+ try{const r=await fetch('/api/state',{signal:c.signal});render(await r.json())}catch(e){$('state').textContent='no connection';$('stbox').className='ro x';$('pill').textContent='OFFLINE';$('pill').style.color='var(--warn)'}clearTimeout(t)}
+// About four readings a second: the next asks only once the last has answered, so a slow link never piles up requests.
+async function loop(){const t=Date.now();if(!document.hidden)await poll();setTimeout(loop,Math.max(60,250-(Date.now()-t)))}
 async function loadCodes(){try{const j=await(await fetch('/api/codes')).json();codesSeen=last?last.codes.events:-1;
  $('codes').innerHTML=j.codes.length?j.codes.map(c=>`<div class="code s${c.severity}"><div class="h"><span class="id">${c.id}</span><span>${c.text}</span>${c.active?'<span class="now">NOW</span>':''}</div>
  <div class="note">${c.action}. Seen ${c.count}×; first at power-up ${c.first[0]} ${c.first[1]} s, last at power-up ${c.last[0]} ${c.last[1]} s.</div>
- <div class="ff">At the last: boost ${f(c.freeze.boost_psi)} psi · ${c.freeze.rpm} rpm · pump ${c.freeze.duty} % ${f(c.freeze.amps,2)} A · line ${f(c.freeze.line_psi,0)} psi · ${f(c.freeze.supply_v,2)} V · air ${c.freeze.air_c} °C</div></div>`).join('')
+ <div class="ff">At the last: boost ${f(c.freeze.boost_psi)} PSI · ${c.freeze.rpm} RPM · pump ${c.freeze.duty} % ${f(c.freeze.amps,2)} A · line ${f(c.freeze.line_psi,0)} PSI · ${f(c.freeze.supply_v,2)} V · air ${Math.round(cToF(c.freeze.air_c))} °F</div></div>`).join('')
  :'<p class="note ok">No codes stored.</p>'}catch(e){}}
 async function loadSlots(){try{const j=await(await fetch('/api/profiles')).json();
- $('slots').innerHTML=j.map((p,i)=>`<div class="slot"><input value="${p.name.replace(/"/g,'')}" maxlength="20" id="sn${i}"><div class="note">${p.used?`start ${p.start_psi} · full ${p.full_psi} psi · ${p.meth_pct} % meth · ${p.drive==1?'PWM':'pulses'}`:'empty'}</div>
+ $('slots').innerHTML=j.map((p,i)=>`<div class="slot"><input value="${p.name.replace(/"/g,'')}" maxlength="20" id="sn${i}"><div class="note">${p.used?`start ${p.start_psi} · full ${p.full_psi} PSI · ${p.meth_pct} % meth · ${p.drive==1?'PWM':'pulses'}`:'empty'}</div>
  <div class="btns"><button class="sm" data-save="${i}">Save current</button>${p.used?`<button class="sm p" data-load="${i}">Load</button>`:''}</div></div>`).join('');
  document.querySelectorAll('[data-save]').forEach(b=>b.onclick=async()=>{const i=b.dataset.save;if((await post('/api/profile',{op:'save',slot:i,name:$('sn'+i).value})).ok){toast('Profile saved');loadSlots()}});
  document.querySelectorAll('[data-load]').forEach(b=>b.onclick=async()=>{const i=b.dataset.load;if((await post('/api/profile',{op:'load',slot:i})).ok){toast('Profile loaded and kept');poll()}})}catch(e){}}
@@ -237,7 +281,7 @@ document.querySelectorAll('[data-mix]').forEach(b=>b.onclick=()=>set('meth_pct',
 document.querySelectorAll('#pin [data-p]').forEach(b=>b.onclick=async()=>{const p=b.dataset.p;
  if(p==='map'){await set('map_from',1);return}await set('map_from',0);
  if(p==='none')await set('line_sensor_psi',0);else if(!last||!last.values.line_sensor_psi)await set('line_sensor_psi',250)});
-$('lrange').onchange=()=>{const x=$('lrange').value;if(x==='c'){const y=prompt('Transducer range, psi at 4.5 V');if(y)set('line_sensor_psi',y)}else set('line_sensor_psi',x)};
+$('lrange').onchange=()=>{const x=$('lrange').value;if(x==='c'){const y=prompt('Transducer range, PSI at 4.5 V');if(y)set('line_sensor_psi',y)}else set('line_sensor_psi',x)};
 $('setpass').onclick=()=>post('/api/wifi',{password:$('pass').value}).then(j=>{if(j.ok){toast('Password set');$('pass').value=''}});
 $('export').onclick=()=>{if(!last)return;const v={...last.values};delete v.armed;const blob=new Blob([JSON.stringify({format:'watermeth-pcb-settings',version:1,values:v},null,1)],{type:'application/json'});
  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='watermeth-settings.json';a.click()};
@@ -250,7 +294,41 @@ $('import').onchange=async e=>{const file=e.target.files[0];if(!file)return;let 
 $('upload').onclick=async()=>{const file=$('fw').files[0];if(!file)return;$('upnote').textContent='Installing...';const body=new FormData();body.append('fw',file);
  const r=await fetch('/update',{method:'POST',body}).catch(()=>null);const j=r?await r.json().catch(()=>({})):{};
  $('upnote').textContent=j.ok?'Installed: the board restarts into it, and keeps it once it has run a minute.':'Refused: '+(j.problem||'no answer')};
-fetch('/api/meta').then(r=>r.json()).then(m=>{meta=m;build();poll();setInterval(poll,700)});
+// ---- Data log: on the phone, from the readings the page already gets (4 a second) ----
+// Record / Stop by hand, or Auto: every boost pull, with the 5 s before it and 5 s after.
+// Downloads as a MegaLogViewer / TunerStudio .msl (tab-separated, names then units) or CSV.
+const LOGCOLS=[['Time','s',r=>r.t.toFixed(2)],['Boost','PSI',r=>f(r.boost)],['RPM','RPM',r=>r.rpm],['PreInjTemp','F',r=>f(r.pre,0)],['PostInjTemp','F',r=>f(r.post,0)],
+ ['LinePressure','PSI',r=>f(r.line,0)],['Flow','ml/min',r=>f(r.flow,0)],['PumpDuty','%',r=>f(r.duty,0)],['PumpCurrent','A',r=>f(r.amps,2)],['Valve','',r=>r.valve],
+ ['OnTime','ms',r=>r.on],['Supply','V',r=>f(r.supply,2)],['TankLeft','L',r=>f(r.tank,2)],['Spraying','',r=>r.spray],['State','',r=>r.state]];
+const LOGMAX=14400;   // An hour at 4 a second
+let logRows=[],logOn=false,logT0=0,logStart=null,logPre=[],logAfter=0,logAuto=localStorage.getItem('logauto')==='1';
+function logRow(s,t){const v=s.values,c=x=>x===null||x===undefined?null:cToF(x);
+ return{t,boost:s.map_ok?s.boost_psi:null,rpm:s.rpm_ok?s.rpm:'',pre:c(s.pre_c===null?s.ecu_iat:s.pre_c),post:c(s.post_c),line:s.line_psi,flow:s.flow.ml_min,duty:s.duty,amps:s.amps,
+  valve:s.valve_open?1:0,on:s.on_ms||0,supply:s.supply_v,tank:s.flow.left_ml>=0?s.flow.left_ml/1000:null,spray:s.state==='spraying'||s.state==='pump test'?1:0,state:s.state}}
+function logStartNow(){if(!logRows.length){logT0=logPre.length?logPre[0].ms:Date.now();logStart=new Date(logT0)}logOn=true;
+ for(const r of logPre)logRows.push(Object.assign({},r,{t:(r.ms-logT0)/1000}));logPre=[];logShow()}
+function logStopNow(){logOn=false;logAfter=0;logShow()}
+function logSample(s){const now=Date.now(),spraying=s.state==='spraying'||s.state==='pump test';
+ if(logAuto){if(spraying){logAfter=now+5000;if(!logOn)logStartNow()}else if(logOn&&logAfter&&now>logAfter)logStopNow()}
+ if(logOn){if(logRows.length>=LOGMAX){logStopNow();toast('Log full (an hour): download it, then clear');return}logRows.push(logRow(s,(now-logT0)/1000))}
+ else if(logAuto){const r=logRow(s,0);r.ms=now;logPre.push(r);while(logPre.length&&now-logPre[0].ms>5000)logPre.shift()}
+ if(logOn&&logRows.length%4===0)logShow()}
+function logShow(){const n=logRows.length,secs=n?logRows[n-1].t:0;$('logrec').textContent=logOn?'Stop':'Record';$('logrec').classList.toggle('on',logOn);
+ $('pill').classList.toggle('rec',logOn);
+ $('lognote').textContent=n?`${logOn?'Recording':logAuto?'Waiting for boost':'Stopped'}: ${n} rows, ${Math.floor(secs/60)}:${String(Math.floor(secs%60)).padStart(2,'0')} of log.`
+  :logAuto?'Waiting for boost: each pull is recorded with the 5 s before it and 5 s after.':'Records every reading (4 a second) on this phone while the page is open and the screen on.';
+ ['logmsl','logcsv','logclear'].forEach(id=>$(id).disabled=!n)}
+function logFile(ext,text){const d=logStart||new Date(),z=x=>String(x).padStart(2,'0');const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([text],{type:'text/plain'}));a.download=`watermeth-${d.getFullYear()}${z(d.getMonth()+1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.${ext}`;a.click()}
+$('logrec').onclick=()=>{if(logOn){logAuto=false;$('logauto').checked=false;localStorage.setItem('logauto','0');logStopNow()}else logStartNow()};
+$('logauto').checked=logAuto;$('logauto').onchange=e=>{logAuto=e.target.checked;localStorage.setItem('logauto',logAuto?'1':'0');if(!logAuto&&logOn&&logAfter)logStopNow();logShow()};
+$('logmsl').onclick=()=>{const out=['"Water/meth controller log"',`"Capture Date: ${(logStart||new Date()).toString()}"`,'',LOGCOLS.map(c=>c[0]).join('\t'),LOGCOLS.map(c=>c[1]).join('\t')];
+ for(const r of logRows)out.push(LOGCOLS.map(c=>{const x=c[2](r);return x==='-'||x===null?'':x}).join('\t'));logFile('msl',out.join('\n')+'\n')};
+$('logcsv').onclick=()=>{const out=[LOGCOLS.map(c=>c[0]+(c[1]?` (${c[1]})`:'')).join(',')];
+ for(const r of logRows)out.push(LOGCOLS.map(c=>{const x=c[2](r);return x==='-'||x===null?'':x}).join(','));logFile('csv',out.join('\n')+'\n')};
+$('logclear').onclick=()=>{if(logRows.length&&!confirm('Clear the log? Download it first to keep it.'))return;logRows=[];logStart=null;logOn=false;logShow()};
+logShow();
+fetch('/api/meta').then(r=>r.json()).then(m=>{meta=m;build();loop()});
 </script></body></html>)HTML";
 
 } // namespace web_ui

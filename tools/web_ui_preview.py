@@ -17,6 +17,7 @@ engine_source.h), so the preview never drifts from the board. Only the data is m
 script answers the page's /api calls with a simulated engine (boost pulls every half
 minute), pump, valve, line pressure, flow, trouble codes and profiles.
 """
+import base64
 import json
 import re
 import sys
@@ -145,7 +146,7 @@ function step(){const now=Date.now(),dt=Math.min(1,(now-sim.last)/1000),t=(now-s
  if(sim.test>0&&duty>=99.5){sim.testSum+=sim.line;sim.testN++;sim.testPsi=sim.testSum/sim.testN}
  const tank=raw.tank_l*100,state=sim.test>0?'pump test':sim.fault?'fault':pumpOn||hold==='spraying'?'spraying':raw.armed?'armed':'not armed';
  return{state,hold:sim.test>0?'pump test':hold,fault:sim.fault,armed:raw.armed,duty,boost_psi:e.boost,map_kpa:e.map,map_ok:1,baro_kpa:e.baro,baro_learned:1,rpm:e.rpm,rpm_ok:1,
-  iat1:44+e.boost,iat2:30,pre_c:44+e.boost,ecu_iat:null,line_psi:raw.map_from==1||!raw.line_sensor_psi?null:Math.max(0,sim.line),amps:sim.amps,supply_v:13.9-sim.amps*0.04,rail_v:4.71,tank_low:0,
+  iat1:44+e.boost,iat2:30,pre_c:44+e.boost,post_c:Math.max(18,44+e.boost-sim.amps*1.6),ecu_iat:null,line_psi:raw.map_from==1||!raw.line_sensor_psi?null:Math.max(0,sim.line),amps:sim.amps,supply_v:13.9-sim.amps*0.04,rail_v:4.71,tank_low:0,
   can:{up:1,kbit:500,listen:0,bus_off:0,tx_err:0,rx_err:0,frames:Math.round((now-sim.t0)/50),age_ms:Math.round(Math.random()*40)},on_ms:on,cycle_ms:shown('cycle_ms'),
   unsaved:JSON.stringify(raw)!==JSON.stringify(saved)?1:0,uptime_s:Math.round(t)+1312,reset:'power on',crashes:0,trips:sim.fault?1:0,wifi_default:1,upload:'',
   flow:{ml_min:flow,from_line:rated>0&&raw.line_sensor_psi&&raw.map_from==0?1:0,used_ml:sim.used,drive_ml:sim.drive,tank_ml:tank,left_ml:tank>0?Math.max(0,tank-sim.used):-1,test_psi:sim.testPsi},
@@ -186,15 +187,16 @@ window.fetch=async(url,opts={})=>{const u=new URL(url,location.href);const path=
 
 
 # Preview only. A phone-sized frame on wide screens, so it looks as it does on a phone (the
-# page's own wide layout, four gauges a row, is held back inside the frame).
+# page's own wide layout, four tiles a row, is held back inside the frame).
 FRAME = '''<style>
-#preview-strip{position:sticky;bottom:0;z-index:20;text-align:center;font:600 12px/1.4 system-ui;padding:7px 10px calc(7px + env(safe-area-inset-bottom));background:#3fa9ff;color:#04121f}
-#preview-strip a{color:#04121f}
+#preview-strip{position:sticky;bottom:0;z-index:20;text-align:center;font:600 12px/1.4 system-ui;padding:7px 10px calc(7px + env(safe-area-inset-bottom));background:#f2a900;color:#1a1300}
+#preview-strip a{color:#1a1300}
+.savebar{bottom:33px!important}
 @media (min-width:700px){
- html{background:radial-gradient(circle at 50% 0,#1a2430,#05070a 70%);min-height:100%}
+ html{background:radial-gradient(circle at 50% 0,#1a2430,#05070a 70%);min-height:100%;overflow-y:auto}  /* Its own overflow: else body's hidden one stops the window scrolling */
  body{max-width:420px;margin:28px auto;border:10px solid #1d242c;border-radius:42px;overflow:hidden;box-shadow:0 30px 80px #000c,0 0 0 1px #33404c;min-height:calc(100vh - 56px);display:flex;flex-direction:column}
  main{flex:1;width:100%}
- .gauges,.tiles{grid-template-columns:repeat(2,minmax(0,1fr))!important}.slots{grid-template-columns:1fr!important}.btns button{flex:1 1 auto!important}
+ .gauges,.tiles{grid-template-columns:repeat(2,minmax(0,1fr))!important}.status .ro b{font-size:13cqw!important}.status .ro span{font-size:6cqw!important}.arm{width:34%!important}.slots{grid-template-columns:1fr!important}.btns button{flex:1 1 auto!important}
 }
 </style>
 '''
@@ -209,6 +211,10 @@ def build():
     html = html.replace('<script>', sim + '<script>', 1)
     html = html.replace('<title>Water/meth controller</title>', '<title>Water/meth controller (preview)</title>')
     html = html.replace('</head>', FRAME + '</head>', 1)
+    # The board serves the font itself (web_font.h); the preview carries it in the page.
+    for url, file in (('/f/b6.woff2', 'barlow-600-latin.woff2'), ('/f/b8.woff2', 'barlow-800-latin.woff2')):
+        data = base64.b64encode((ROOT / 'assets' / 'fonts' / file).read_bytes()).decode()
+        html = html.replace(f'url({url})', f'url(data:font/woff2;base64,{data})', 1)
     return html, f'{len(tune)} tuning and {len(own)} board settings, {len(spec["ecus"])} ECUs'
 
 

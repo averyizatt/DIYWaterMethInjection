@@ -50,13 +50,16 @@
 #error "Build an environment from platformio.ini: WaterMethPCBFrogDash or WaterMethPCBStandalone"
 #endif
 
+#include <WebServer.h>
+#include <WiFi.h>
+#include "can_contract/firmware_update.h"
+#include "web_font.h"
+
 #if PCB_FROGDASH
 #include "black_box.h"
 #include "can_contract/can_protocol.h"
-#include "can_contract/firmware_update.h"
+#include "web_update_ui.h"
 #else
-#include <WebServer.h>
-#include <WiFi.h>
 #include "engine_source.h"
 #include "pwm_drive.h"
 #include "standalone_settings.h"
@@ -437,6 +440,127 @@ bool onTrial = false;
 uint32_t restartAtMs = 0;
 
 // ---------------------------------------------------------------------------
+// Wi-Fi, both builds: the board's own access point ("WaterMeth-XXXX"), the page's font, the
+// Wi-Fi password, and firmware from a phone. Each build adds its own page (startWifi, below).
+// ---------------------------------------------------------------------------
+bool injectionNeeded(uint32_t now);   // Each build's own, below
+bool canUpdateOpen();                 // Each build: a CAN transfer is under way
+WebServer server(80);
+bool wifiOn = false;
+uint32_t wifiClientSeenMs = 0;
+String wifiPassword;
+String ssid;
+bool uploadRefused = false;
+const char *uploadProblem = nullptr;
+constexpr uint32_t kWifiIdleOffMs = 15UL * 60UL * 1000UL;
+constexpr uint32_t kConfirmAfterMs = 60000;   // Web-updated firmware: kept once it has run a minute
+const char *const kWifiStore = "wifi";        // Frogdash build: password, and "installed from the web"
+
+void replyResult(const char *problem, uint16_t applied = 0) {
+  String out = problem ? String("{\"ok\":0,\"problem\":\"") + problem + "\"}" : String("{\"ok\":1,\"applied\":") + applied + "}";
+  server.send(problem ? 400 : 200, "application/json", out);
+}
+
+void noteWebInstall() {
+#if PCB_FROGDASH
+  // The dash never confirms firmware it did not send: the new image keeps itself after a minute.
+  Preferences store;
+  if (store.begin(kWifiStore, false)) { store.putUChar("webinst", 1); store.end(); }
+#endif
+}
+
+// Firmware from the page: refused while injecting or during a CAN transfer, and unless it is
+// this build's image (otaFlash checks the mark).
+void handleUpload() {
+  HTTPUpload &up = server.upload();
+  static char wrong[72];
+  if (up.status == UPLOAD_FILE_START) {
+    uploadProblem = nullptr;
+    uploadRefused = injectionNeeded(millis()) || canUpdateOpen();
+    if (uploadRefused) { uploadProblem = canUpdateOpen() ? "a CAN update is under way" : "not while injecting"; return; }
+    setPump(0.0f);
+    if (!otaFlash.begin(0)) { uploadRefused = true; uploadProblem = "no room for new firmware"; }
+  } else if (up.status == UPLOAD_FILE_WRITE) {
+    if (uploadRefused) return;
+    setPump(0.0f);
+    if (!otaFlash.write(up.buf, up.currentSize)) { uploadRefused = true; uploadProblem = "flash write failed"; otaFlash.abort(); }
+  } else if (up.status == UPLOAD_FILE_END) {
+    if (uploadRefused) return;
+    if (!otaFlash.finish()) {
+      snprintf(wrong, sizeof(wrong), "not firmware for this board (%s)", PCB_FROGDASH ? "WaterMethPCBFrogDash" : "WaterMethPCBStandalone");
+      uploadProblem = otaFlash.wrongImage ? wrong : "the image is damaged";
+      return;
+    }
+    uploadProblem = nullptr;
+    noteWebInstall();
+    restartAtMs = (millis() + 1000) | 1;
+  } else if (up.status == UPLOAD_FILE_ABORTED) {
+    otaFlash.abort();
+    uploadProblem = "upload interrupted";
+  }
+}
+
+void sendFont(const uint8_t *data, size_t size) {
+  // Never changes within a build, so the phone keeps it after the first visit.
+  server.sendHeader("Cache-Control", "max-age=31536000, immutable");
+  server.send_P(200, "font/woff2", reinterpret_cast<PGM_P>(data), size);
+}
+
+void saveWifiPassword(const String &pass);   // Each build keeps it its own way
+
+// The routes both pages use; then the server starts.
+void addCommonRoutes() {
+  server.on("/f/b6.woff2", HTTP_GET, [] { sendFont(web_font::kBarlow600, web_font::kBarlow600Size); });
+  server.on("/f/b8.woff2", HTTP_GET, [] { sendFont(web_font::kBarlow800, web_font::kBarlow800Size); });
+  server.on("/api/wifi", HTTP_POST, [] {
+    const String pass = server.arg("password");
+    if (pass.length() < 8 || pass.length() > 63) { replyResult("8 to 63 characters"); return; }
+    saveWifiPassword(pass);
+    replyResult(nullptr);
+  });
+  server.on("/update", HTTP_POST, [] { replyResult(uploadProblem); }, handleUpload);
+  server.begin();
+  wifiClientSeenMs = millis();
+}
+
+bool startAccessPoint() {
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  char name[24];
+  snprintf(name, sizeof(name), "WaterMeth-%02X%02X", mac[4], mac[5]);
+  ssid = name;
+  WiFi.mode(WIFI_AP);
+  // Until one is set on the web page: "watermeth" (the page asks for a new one).
+  const String pass = wifiPassword.length() >= 8 ? wifiPassword : String("watermeth");
+  wifiOn = WiFi.softAP(ssid.c_str(), pass.c_str());
+  Serial.printf("WIFI: %s \"%s\"; the page is at http://%s\n", wifiOn ? "access point" : "did not start", ssid.c_str(),
+                WiFi.softAPIP().toString().c_str());
+  return wifiOn;
+}
+
+void stopWifi(const __FlashStringHelper *why) {
+  Serial.println(why);
+  server.stop();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_OFF);
+  wifiOn = false;
+}
+
+void serviceAccessPoint(uint32_t now, bool alwaysOn) {
+  if (!wifiOn) return;
+  // Control comes first: with memory nearly gone the page goes, not the pump's checks.
+  if (ESP.getFreeHeap() < watchdogs::kHeapCriticalBytes) {
+    stopWifi(F("WIFI: memory nearly gone; Wi-Fi off until the next power-up"));
+    return;
+  }
+  server.handleClient();
+  if (WiFi.softAPgetStationNum() > 0) wifiClientSeenMs = now;
+  if (!alwaysOn && elapsed(now, wifiClientSeenMs, kWifiIdleOffMs)) {
+    stopWifi(F("WIFI: nobody connected for 15 minutes; off until the next power-up"));
+  }
+}
+
+// ---------------------------------------------------------------------------
 // The LED.
 // ---------------------------------------------------------------------------
 uint32_t ledStartMs = 0;
@@ -464,6 +588,11 @@ uint8_t idleHoldFor(const ControlResult &result) {
 void syncTuneToConfig() {
   config.boost.startPsi = tune.value[meth_tune::kStartPsiX10] / 10.0f;
   config.boost.fullPsi = tune.value[meth_tune::kFullPsiX10] / 10.0f;
+  // Overboost follows the tune: the warning (overboost assist) 3.5 psi past full boost, the
+  // latched fault 5 psi past it. Fixed at 13.5 / 15 psi, a tune boosting past 15 would latch
+  // a fault mid-pull. At the default 10 psi full boost they are the old 13.5 / 15.
+  config.boost.overboostWarnPsi = config.boost.fullPsi + 3.5f;
+  config.boost.overboostEmergencyPsi = config.boost.fullPsi + 5.0f;
   const float meth = static_cast<float>(tune.value[meth_tune::kMethPercent]);
   blend = computeTankBlend(100.0f - meth, meth);
 }
@@ -567,6 +696,8 @@ bool injectionNeeded(uint32_t now) {
   return (ecuData.mapKpa - config.map.baroKpa) * kPsiPerKpa >= config.boost.startPsi - 1.0f;
 }
 bool flashWriteAllowed(uint32_t now) { return !injectionNeeded(now) && !updater.active(); }
+bool canUpdateOpen() { return updater.active(); }
+bool webTrial = false;   // Running firmware installed from the phone: the dash will not confirm it
 
 uint16_t currentRpm(uint32_t now, bool &valid) {
   if (ecuData.rpmFresh(now)) { valid = true; return ecuData.rpm; }
@@ -708,6 +839,10 @@ void handleUpdateFrame(const pcb_can::Frame &rx, uint32_t now) {
   in.dlc = 8;
   memcpy(in.data, rx.data, 8);
   if ((in.data[0] == fw::BEGIN || in.data[0] == fw::RESTART) && in.data[1] == fw::TARGET_WATER_METH && injectionNeeded(now)) {
+    send(fw::packAck(fw::TARGET_WATER_METH, in.data[0], fw::STATUS_BUSY));
+    return;
+  }
+  if (in.data[0] == fw::BEGIN && in.data[1] == fw::TARGET_WATER_METH && otaFlash.open) {   // The phone's upload is under way
     send(fw::packAck(fw::TARGET_WATER_METH, in.data[0], fw::STATUS_BUSY));
     return;
   }
@@ -942,6 +1077,42 @@ void setupBuild() {
   const esp_partition_t *running = esp_ota_get_running_partition();
   onTrial = running && esp_ota_get_state_partition(running, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY;
   updater.setOnTrial(onTrial);
+  Preferences store;
+  if (store.begin(kWifiStore, false)) {
+    wifiPassword = store.getString("pass", "");
+    webTrial = onTrial && store.getUChar("webinst", 0) == 1;
+    store.remove("webinst");   // Read once: whatever runs next was not installed from the web
+    store.end();
+  }
+}
+
+void saveWifiPassword(const String &pass) {
+  Preferences store;
+  if (!store.begin(kWifiStore, false)) return;
+  store.putString("pass", pass);
+  store.end();
+  wifiPassword = pass;
+}
+
+// The Frogdash build's Wi-Fi: for firmware from a phone, as well as from the dash over CAN.
+// On for 15 minutes after power-up and while a phone stays connected; then off until the next.
+void sendInfo() {
+  char buf[400];
+  const uint32_t now = millis();
+  snprintf(buf, sizeof(buf),
+           "{\"build\":\"%08lX\",\"name\":\"WaterMethPCBFrogDash\",\"ssid\":\"%s\",\"armed\":%u,\"injecting\":%u,\"duty\":%.0f,"
+           "\"boost_psi\":%.1f,\"map_ok\":%u,\"dash\":%u,\"can_update\":%u,\"on_trial\":%u,\"uptime_s\":%lu,\"wifi_default\":%u,\"upload\":\"%s\"}",
+           static_cast<unsigned long>(METH_FW_BUILD), ssid.c_str(), armed ? 1 : 0, injectionNeeded(now) ? 1 : 0, pumpDuty,
+           view.boostPsi, view.mapValid ? 1 : 0, commandSeen && !elapsed(now, lastCommandMs, 3000) ? 1 : 0, updater.active() ? 1 : 0,
+           onTrial ? 1 : 0, static_cast<unsigned long>(now / 1000), wifiPassword.length() == 0 ? 1 : 0, uploadProblem ? uploadProblem : "");
+  server.send(200, "application/json", buf);
+}
+
+void startWifi() {
+  if (!startAccessPoint()) return;
+  server.on("/", HTTP_GET, [] { server.send_P(200, "text/html", web_update_ui::kPage); });
+  server.on("/api/info", HTTP_GET, sendInfo);
+  addCommonRoutes();
 }
 
 void blackBoxAtStart(bool pumpWasOn, bool armedAgain, uint32_t softStartMs) {
@@ -973,6 +1144,12 @@ bool serviceUpdate(uint32_t now) {
 }
 
 void trialCheck(uint32_t now) {
+  if (webTrial && updater.onTrial() && now >= kConfirmAfterMs) {
+    otaFlash.confirm();
+    updater.setOnTrial(false);
+    onTrial = webTrial = false;
+    Serial.println(F("UPDATE: firmware from the phone has run a minute; kept"));
+  }
   if (updater.onTrial() && now >= kTrialMs) {
     Serial.println(F("UPDATE: not confirmed by the dash; going back to the previous firmware"));
     setPump(0.0f);
@@ -986,6 +1163,7 @@ void serviceBuild(uint32_t now, uint32_t gapMs) {
   serviceCanHealth(now);
   sendTelemetry(now);
   recordBlackBox(now, gapMs);
+  serviceAccessPoint(now, false);
 }
 
 bool tankProtection() { return config.tankProtectionEnabled; }
@@ -1027,15 +1205,6 @@ const engine::Profile *profile = nullptr;
 uint32_t ecuFrames = 0;            // Frames from the engine source since start-up
 uint32_t lastEcuFrameMs = 0;
 bool mapFromSensor = false;
-WebServer server(80);
-bool wifiOn = false;
-uint32_t wifiClientSeenMs = 0;
-String wifiPassword;
-String ssid;
-bool uploadRefused = false;
-const char *uploadProblem = nullptr;
-constexpr uint32_t kWifiIdleOffMs = 15UL * 60UL * 1000UL;
-constexpr uint32_t kConfirmAfterMs = 60000;   // Web-updated firmware: kept once it has run a minute
 
 void setArmedState(bool on) {
   armed = on;
@@ -1051,7 +1220,14 @@ bool injectionNeeded(uint32_t now) {
   if (pumpDuty > 0.0f || manualTestActive) return true;
   return config.mode != InjectionMode::Off && view.mapValid && view.boostPsi >= config.boost.startPsi - 1.0f;
 }
-bool flashWriteAllowed(uint32_t now) { return !injectionNeeded(now); }
+// Firmware over CAN, as the Frogdash dash sends it (can_contract/firmware_update.h): from a PC
+// with a CAN adapter (tools/can_update.py) on the same bus. Not while listening only (nothing
+// may be sent then), and never while injecting.
+namespace fw = can_protocol::firmware;
+fw::Receiver<OtaFlash, fw::RomInflate> updater(fw::TARGET_WATER_METH, METH_FW_BUILD, otaFlash);
+bool canUpdateOpen() { return updater.active(); }
+bool sendFw(const can_protocol::CanFrame &f) { return sendFrame(f.id, false, f.data, f.dlc); }
+bool flashWriteAllowed(uint32_t now) { return !injectionNeeded(now) && !updater.active(); }
 
 void applyOwn(bool restartCan);   // Below
 float usedMlSaved = 0.0f;         // The fluid count as last written
@@ -1194,12 +1370,33 @@ void applyOwn(bool restartCan) {
   canListenOnly = listen;
 }
 
+void handleUpdateFrame(const pcb_can::Frame &rx, uint32_t now) {
+  can_protocol::CanFrame in{}, reply{};
+  in.id = static_cast<uint16_t>(rx.id);
+  in.dlc = 8;
+  memcpy(in.data, rx.data, 8);
+  if ((in.data[0] == fw::BEGIN || in.data[0] == fw::RESTART) && in.data[1] == fw::TARGET_WATER_METH && injectionNeeded(now)) {
+    sendFw(fw::packAck(fw::TARGET_WATER_METH, in.data[0], fw::STATUS_BUSY));
+    return;
+  }
+  if (in.data[0] == fw::BEGIN && in.data[1] == fw::TARGET_WATER_METH && otaFlash.open) {   // The phone's upload is under way
+    sendFw(fw::packAck(fw::TARGET_WATER_METH, in.data[0], fw::STATUS_BUSY));
+    return;
+  }
+  fw::Action action = fw::Action::NONE;
+  if (!updater.handle(in, reply, now, action)) return;
+  sendFw(reply);
+  if (action == fw::Action::STARTED) Serial.printf("UPDATE: CAN transfer started, %lu bytes\n", static_cast<unsigned long>(updater.size()));
+  if (action == fw::Action::RESTART) restartAtMs = (now + 300) | 1;
+}
+
 void drainCan(uint32_t now) {
   pcb_can::Frame rx;
   const uint8_t src = static_cast<uint8_t>(own.value[standalone::kSource]);
   for (uint8_t n = 0; n < 64 && xQueueReceive(canRxQueue, &rx, 0) == pdTRUE; ++n) {
     lastCanRxMs = now;
     canHeardSinceBoot = true;
+    if (!rx.extended && rx.id == fw::ID_COMMAND && rx.len == 8 && !canListenOnly) { handleUpdateFrame(rx, now); continue; }
     bool mine = false;
     if (src == standalone::kSourceEcu) mine = engine::accept(*profile, own.value[standalone::kBaseId], rx.id, rx.extended, rx.data, rx.len, now, ecuData);
     else if (src == standalone::kSourceObd11 || src == standalone::kSourceObd29) mine = obd.accept(rx.id, rx.extended, rx.data, rx.len, now, ecuData);
@@ -1422,7 +1619,7 @@ void sendState() {
                     : crashHold ? "held off after repeated crashes" : setupFault() ? "no manifold pressure source set up" : "";
   snprintf(buf, sizeof(buf),
            "{\"state\":\"%s\",\"hold\":\"%s\",\"fault\":\"%s\",\"armed\":%d,\"duty\":%.0f,\"boost_psi\":%.2f,\"map_kpa\":%.1f,"
-           "\"map_ok\":%d,\"baro_kpa\":%.1f,\"baro_learned\":%d,\"rpm\":%u,\"rpm_ok\":%d,\"iat1\":%s,\"iat2\":%s,\"pre_c\":%s,"
+           "\"map_ok\":%d,\"baro_kpa\":%.1f,\"baro_learned\":%d,\"rpm\":%u,\"rpm_ok\":%d,\"iat1\":%s,\"iat2\":%s,\"pre_c\":%s,\"post_c\":%s,"
            "\"ecu_iat\":%s,\"line_psi\":%s,\"amps\":%.2f,\"supply_v\":%.2f,\"rail_v\":%.2f,\"tank_low\":%d,"
            "\"can\":{\"up\":%d,\"kbit\":%lu,\"listen\":%d,\"bus_off\":%d,\"tx_err\":%lu,\"rx_err\":%lu,\"frames\":%lu,\"age_ms\":%lu},"
            "\"on_ms\":%u,\"cycle_ms\":%u,\"unsaved\":%d,\"uptime_s\":%lu,\"reset\":\"%s\",\"crashes\":%u,\"trips\":%u,"
@@ -1431,7 +1628,7 @@ void sendState() {
            view.mapKpa, view.mapValid ? 1 : 0, config.map.baroKpa, barometer.learned() ? 1 : 0, view.rpm, view.rpmValid ? 1 : 0,
            intakeInputs.preInput() == 0 || intakeInputs.postInput() == 0 ? String(intakeInputs.preInput() == 0 ? preC : postC, 1).c_str() : "null",
            intakeInputs.preInput() == 1 || intakeInputs.postInput() == 1 ? String(intakeInputs.preInput() == 1 ? preC : postC, 1).c_str() : "null",
-           preValid ? String(preC, 1).c_str() : "null", ecuData.intakeFresh(now) ? String(ecuData.intakeC, 1).c_str() : "null",
+           preValid ? String(preC, 1).c_str() : "null", postValid ? String(postC, 1).c_str() : "null", ecuData.intakeFresh(now) ? String(ecuData.intakeC, 1).c_str() : "null",
            board.lineValid ? String(board.linePsi, 1).c_str() : "null", board.amps, board.supplyV, board.railMv / 1000.0f,
            board.tankLow ? 1 : 0, canUp ? 1 : 0, static_cast<unsigned long>(canBitrate / 1000), canListenOnly ? 1 : 0, h.busOff ? 1 : 0,
            static_cast<unsigned long>(h.txErrors), static_cast<unsigned long>(h.rxErrors), static_cast<unsigned long>(ecuFrames),
@@ -1530,47 +1727,8 @@ void sendProfiles() {
   server.send(200, "application/json", out);
 }
 
-void replyResult(const char *problem, uint16_t applied = 0) {
-  String out = problem ? String("{\"ok\":0,\"problem\":\"") + problem + "\"}" : String("{\"ok\":1,\"applied\":") + applied + "}";
-  server.send(problem ? 400 : 200, "application/json", out);
-}
-
-// Firmware from the web page: refused while injecting, and unless it is this build's image.
-void handleUpload() {
-  HTTPUpload &up = server.upload();
-  if (up.status == UPLOAD_FILE_START) {
-    uploadProblem = nullptr;
-    uploadRefused = injectionNeeded(millis());
-    if (uploadRefused) { uploadProblem = "not while injecting"; return; }
-    setPump(0.0f);
-    if (!otaFlash.begin(0)) { uploadRefused = true; uploadProblem = "no room for new firmware"; }
-  } else if (up.status == UPLOAD_FILE_WRITE) {
-    if (uploadRefused) return;
-    setPump(0.0f);
-    if (!otaFlash.write(up.buf, up.currentSize)) { uploadRefused = true; uploadProblem = "flash write failed"; otaFlash.abort(); }
-  } else if (up.status == UPLOAD_FILE_END) {
-    if (uploadRefused) return;
-    if (!otaFlash.finish()) { uploadProblem = otaFlash.wrongImage ? "not firmware for this board (WaterMethPCBStandalone)" : "the image is damaged"; return; }
-    uploadProblem = nullptr;
-    restartAtMs = (millis() + 1000) | 1;
-  } else if (up.status == UPLOAD_FILE_ABORTED) {
-    otaFlash.abort();
-    uploadProblem = "upload interrupted";
-  }
-}
-
 void startWifi() {
-  uint8_t mac[6];
-  WiFi.macAddress(mac);
-  char name[24];
-  snprintf(name, sizeof(name), "WaterMeth-%02X%02X", mac[4], mac[5]);
-  ssid = name;
-  WiFi.mode(WIFI_AP);
-  // Until one is set on the web page: "watermeth" (the page asks for a new one).
-  const String pass = wifiPassword.length() >= 8 ? wifiPassword : String("watermeth");
-  wifiOn = WiFi.softAP(ssid.c_str(), pass.c_str());
-  Serial.printf("WIFI: %s \"%s\"; the page is at http://%s\n", wifiOn ? "access point" : "did not start", ssid.c_str(),
-                WiFi.softAPIP().toString().c_str());
+  if (!startAccessPoint()) return;
   server.on("/", HTTP_GET, [] { server.send_P(200, "text/html", web_ui::kPage); });
   server.on("/api/meta", HTTP_GET, sendMeta);
   server.on("/api/state", HTTP_GET, sendState);
@@ -1597,32 +1755,10 @@ void startWifi() {
     else if (op == "load") replyResult(loadSlot(slot, millis()));
     else replyResult("no such operation");
   });
-  server.on("/update", HTTP_POST, [] { replyResult(uploadProblem); }, handleUpload);
-  server.begin();
-  wifiClientSeenMs = millis();
+  addCommonRoutes();
 }
 
-void stopWifi(const __FlashStringHelper *why) {
-  Serial.println(why);
-  server.stop();
-  WiFi.softAPdisconnect(true);
-  WiFi.mode(WIFI_OFF);
-  wifiOn = false;
-}
-
-void serviceWifi(uint32_t now) {
-  if (!wifiOn) return;
-  // Control comes first: with memory nearly gone the page goes, not the pump's checks.
-  if (ESP.getFreeHeap() < watchdogs::kHeapCriticalBytes) {
-    stopWifi(F("WIFI: memory nearly gone; Wi-Fi off until the next power-up"));
-    return;
-  }
-  server.handleClient();
-  if (WiFi.softAPgetStationNum() > 0) wifiClientSeenMs = now;
-  if (own.value[standalone::kWifiAlways] == 0 && elapsed(now, wifiClientSeenMs, kWifiIdleOffMs)) {
-    stopWifi(F("WIFI: nobody connected for 15 minutes; off until the next power-up"));
-  }
-}
+void serviceWifi(uint32_t now) { serviceAccessPoint(now, own.value[standalone::kWifiAlways] != 0); }
 
 // ---- USB serial: the same settings and actions as the web page ----
 void serialCommands(uint32_t now) {
@@ -1679,16 +1815,30 @@ void setupBuild() {
   esp_ota_img_states_t state;
   const esp_partition_t *running = esp_ota_get_running_partition();
   onTrial = running && esp_ota_get_state_partition(running, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY;
+  updater.setOnTrial(onTrial);
 }
 
 void blackBoxAtStart(bool, bool, uint32_t) {}
 
-bool serviceUpdate(uint32_t) { return false; }
+// A CAN transfer, with the pump held off. Returns true while it runs (the loop does nothing else).
+bool serviceUpdate(uint32_t now) {
+  if (!updater.active()) return false;
+  setPump(0.0f);
+  if (injectionNeeded(now)) {
+    updater.cancel();
+    sendFw(fw::packAck(fw::TARGET_WATER_METH, fw::ABORT, fw::STATUS_BUSY));
+    return false;
+  }
+  updater.expired(now);
+  serviceWifi(now);   // The page still answers (an upload from it is refused meanwhile)
+  return true;
+}
 
-// New firmware from the web page: kept once it has run a minute without trouble.
+// New firmware, from the web page or over CAN: kept once it has run a minute without trouble.
 void trialCheck(uint32_t now) {
   if (onTrial && now >= kConfirmAfterMs) {
     otaFlash.confirm();
+    updater.setOnTrial(false);
     onTrial = false;
     Serial.println(F("UPDATE: new firmware has run a minute; kept"));
   }
@@ -1916,9 +2066,7 @@ void setup() {
   canRxQueue = xQueueCreate(128, sizeof(pcb_can::Frame));
   startCan();
   xTaskCreatePinnedToCore(canTask, "can-rx", 4096, nullptr, 6, &canTaskHandle, 0);
-#if !PCB_FROGDASH
-  startWifi();
-#endif
+  startWifi();   // Both builds: the page, and firmware from a phone
   ledStartMs = millis();
 }
 

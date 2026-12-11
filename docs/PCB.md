@@ -235,6 +235,27 @@ Connect it to the dash's bus at 500 kbit/s.
 the running firmware is kept. The dash needs to learn to send `WaterMethPCBFrogDash.bin` to a
 PCB.
 
+## Firmware updates
+
+Both builds take new firmware three ways, and refuse any image that is not their own build's
+(the image mark), and any update while injecting:
+
+| Way | Stand-alone build | Frogdash build |
+| --- | --- | --- |
+| USB | First flash, or recovery | First flash, or recovery |
+| Wi-Fi, from a phone | System tab, Firmware | The board's page (`WaterMeth-XXXX`, http://192.168.4.1): state, firmware, Wi-Fi password. On 15 minutes after power-up and while a phone stays connected |
+| CAN | `tools/can_update.py` from a PC with a CAN adapter on the car's bus (python-can); not while set to listen only | From the dash, or `tools/can_update.py` on the bench |
+
+New firmware is on trial: the stand-alone build keeps it once it has run a minute; the Frogdash
+build once the dash confirms it (from the phone or `can_update.py`: after a minute, or the
+tool confirms it). Otherwise it goes back to the firmware it had.
+
+```
+pip install python-can
+python tools/can_update.py WaterMethPCBStandalone.bin --interface slcan --channel COM5 --bitrate 500000
+```
+
+
 ## What both builds check
 
 ### The pump guard (pump_guard.h)

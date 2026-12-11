@@ -62,12 +62,15 @@ jobs:
           g++ -std=c++11 -O2 -Wall -I include test/test_injection_controller/test_main.cpp src/injection_controller.cpp src/app_config.cpp -o /tmp/test_injection_controller
           /tmp/test_injection_controller
           g++ -std=c++17 -O2 -Wall -I include tools/ltspice/ltreplay.cpp -o /tmp/ltreplay
+          # tools/can_update.py (firmware over CAN from a PC) against the board's own receiver.
+          g++ -std=c++11 -O2 -Wall -I include test/test_can_update_tool/virtual_board.cpp -lz -o /tmp/virtual_board
+          python test/test_can_update_tool/test_can_update.py /tmp/virtual_board
 
       # The PCB web page's live preview (GitHub Pages) is built from include/web_ui.h and the
       # settings headers: it must be regenerated when they change.
       - name: Web page preview is current
         working-directory: DIYWaterMethInjection
-        run: python tools/web_ui_preview.py --check
+        run: python tools/web_ui_preview.py --check && python tools/web_font.py --check
 
       # The image is copied out at once: the next build runs with other flags, and
       # PlatformIO then clears the build folder.
@@ -123,6 +126,19 @@ jobs:
           grep -qa WMPCB-REVD-FROGDASH-IMAGE out/WaterMethPCBFrogDash.bin && ! grep -qa WMPCB-REVD-STANDALONE-IMAGE out/WaterMethPCBFrogDash.bin
           grep -qa WMPCB-REVD-STANDALONE-IMAGE out/WaterMethPCBStandalone.bin && ! grep -qa WMPCB-REVD-FROGDASH-IMAGE out/WaterMethPCBStandalone.bin
           ! grep -qa WMPCB-REVD out/watermeth-firmware.bin
+          # A manifest per image, as the prototype's: the dash keeps a download only when its
+          # build and checksum match one (frogdash fetches WaterMethPCBFrogDash.json).
+          python3 - <<'EOF'
+          import hashlib, json, os, pathlib
+          for env in ('WaterMethPCBFrogDash', 'WaterMethPCBStandalone'):
+              data = pathlib.Path(f'out/{env}.bin').read_bytes()
+              assert 0 < len(data) <= 0x330000, (env, len(data))   # Must fit one application slot.
+              manifest = {'build': os.environ['BUILD'], 'size': len(data),
+                          'sha256': hashlib.sha256(data).hexdigest(), 'commit': os.environ['GITHUB_SHA'],
+                          'version': os.environ.get('RELEASE', ''), 'board': 'pcb-rev-d', 'image': env}
+              pathlib.Path(f'out/{env}.json').write_text(json.dumps(manifest) + '\n')
+              print(manifest)
+          EOF
 
       - uses: actions/upload-artifact@v4
         with:
@@ -144,3 +160,4 @@ jobs:
           # sends watermeth-latest to the prototype board in the car.
           gh release view watermeth-pcb-latest >/dev/null 2>&1 || gh release create watermeth-pcb-latest             --title "Water/meth PCB firmware (latest build)" --latest=false             --notes "Built automatically from main, for the water/meth controller PCB (rev D, XIAO ESP32-S3). WaterMethPCBStandalone.bin: any car, set up from a phone over the board's Wi-Fi. WaterMethPCBFrogDash.bin: for a Frogdash dash. Flash by USB the first time (docs/PCB.md)."
           gh release upload watermeth-pcb-latest out/WaterMethPCBFrogDash.bin out/WaterMethPCBStandalone.bin --clobber
+          gh release upload watermeth-pcb-latest out/WaterMethPCBFrogDash.json out/WaterMethPCBStandalone.json --clobber
