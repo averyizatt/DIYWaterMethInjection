@@ -1,7 +1,8 @@
 // Host tests for the PCB builds' own logic: the board's inputs (pcb_sensors.h), the pump
 // checks (pump_guard.h), the LED (pcb_led.h), the stand-alone settings
 // (standalone_settings.h), the trouble codes (diag.h), the watchdogs (watchdogs.h) and the
-// flow estimate, valve timing and pump current (flow_estimate.h).
+// flow estimate, valve timing and pump current (flow_estimate.h), and the pump and line's
+// health checks (pump_health.h).
 // g++ -std=c++11 -O2 -Wall -I include test/test_pcb/test_main.cpp
 #include <math.h>
 #include <stdio.h>
@@ -14,6 +15,7 @@
 #include "pcb_led.h"
 #include "pcb_sensors.h"
 #include "pump_guard.h"
+#include "pump_health.h"
 #include "pwm_drive.h"
 #include "standalone_settings.h"
 
@@ -412,6 +414,176 @@ void settingsAdded() {
   bool tune = false;
   check(keyNamed("valve_lead_ms", tune) == kValveLeadMs && !tune, "valve lead found by name");
 }
+// The key-on check: waits for 12 V, runs against the shut valve, passes on pressure, fails
+// without it inside 1.2 s, and never runs without a sensor, after the first minute or with the
+// engine running.
+void keyOnCheck() {
+  using namespace pump_health;
+  KeyOnCheck::Pass p;
+  p.supplyOk = true;
+  p.sensorReady = true;
+  p.allowed = true;
+  p.pressureValid = true;
+  p.targetPsi = 40.0f;
+  {
+    KeyOnCheck k;
+    bool ran = false;
+    for (uint32_t t = 0; t < 5000; t += 20) {
+      p.now = t;
+      p.psi = ran ? (t - 2000) * 0.1f : 0.0f;   // Builds 10 PSI per 100 ms once running
+      const bool on = k.update(p);
+      if (on && !ran) check(t >= kKeyOnAfterMs, "key-on: waits 2 s of 12 V");
+      ran = ran || on;
+    }
+    check(ran && k.result() == kKeyOnPassed && k.peakPsi() >= 40.0f && k.msTaken() <= 420, "key-on: passes once the pressure reaches the target");
+  }
+  {
+    KeyOnCheck k;
+    uint32_t onMs = 0;
+    p.psi = 3.0f;
+    for (uint32_t t = 0; t < 6000; t += 20) { p.now = t; if (k.update(p)) onMs += 20; }
+    check(k.result() == kKeyOnNoPressure && onMs <= kKeyOnMaxMs && onMs < pump_guard::kPressureRiseMs, "key-on: no pressure fails within 1.2 s, inside the guard's own 1.5 s");
+  }
+  {
+    KeyOnCheck k;
+    KeyOnCheck::Pass q = p;
+    q.targetPsi = 0.0f;
+    q.psi = 25.0f;
+    for (uint32_t t = 0; t < 3000; t += 20) { q.now = t; k.update(q); }
+    check(k.result() == kKeyOnPassed, "key-on: 20 PSI target without a minimum set");
+  }
+  {
+    KeyOnCheck k;
+    KeyOnCheck::Pass q = p;
+    q.sensorReady = false;
+    for (uint32_t t = 0; t < 3000; t += 20) { q.now = t; check(!k.update(q), "key-on: never runs without a line sensor"); }
+    check(k.result() == kKeyOnSkipped, "key-on: skipped without a sensor");
+  }
+  {
+    KeyOnCheck k;
+    KeyOnCheck::Pass q = p;
+    q.allowed = false;   // Engine running the whole first minute
+    bool on = false;
+    for (uint32_t t = 0; t < 70000; t += 20) { q.now = t; on = on || k.update(q); }
+    check(!on && k.result() == kKeyOnSkipped, "key-on: never runs with the engine running, given up after the first minute");
+  }
+  {
+    KeyOnCheck k;
+    KeyOnCheck::Pass q = p;
+    q.supplyOk = false;   // USB alone
+    bool on = false;
+    for (uint32_t t = 0; t < 30000; t += 20) { q.now = t; on = on || k.update(q); }
+    check(!on && k.result() == kKeyOnWaiting, "key-on: waits on USB alone");
+    q.supplyOk = true;
+    q.psi = 50.0f;
+    for (uint32_t t = 30000; t < 34000; t += 20) { q.now = t; on = on || k.update(q); }
+    check(k.result() == kKeyOnPassed, "key-on: runs once 12 V comes within the minute");
+  }
+  {
+    KeyOnCheck k;
+    KeyOnCheck::Pass q = p;
+    q.psi = 0.0f;
+    for (uint32_t t = 0; t < 2300; t += 20) { q.now = t; k.update(q); }
+    check(k.running(), "key-on: running");
+    q.allowed = false;   // Cranking starts mid-check
+    q.now = 2320;
+    check(!k.update(q) && k.result() == kKeyOnSkipped, "key-on: interrupted gives no verdict");
+  }
+}
+
+// The hold check: a held pressure is fine, a leak three stops running sets it, a good hold clears it.
+void holdCheck() {
+  using namespace pump_health;
+  HoldCheck h;
+  uint32_t t = 0;
+  auto stop = [&](float from, float lossPerSec) {
+    for (int i = 0; i < 50; ++i, t += 20) h.update(t, true, true, true, from);   // A pulse, valve open
+    for (int i = 0; i < 150; ++i, t += 20) h.update(t, false, false, true, from - lossPerSec * i * 0.02f);
+  };
+  stop(110.0f, 2.0f);
+  check(!h.leaking() && h.checks() == 1, "hold: a slow sag is a held line");
+  stop(110.0f, 60.0f);
+  stop(110.0f, 60.0f);
+  check(!h.leaking(), "hold: two leaks are not yet a code");
+  stop(110.0f, 60.0f);
+  check(h.leaking(), "hold: three leaks running set it");
+  stop(110.0f, 2.0f);
+  check(!h.leaking(), "hold: a good hold clears it");
+  HoldCheck b;
+  t = 0;
+  for (int i = 0; i < 50; ++i, t += 20) b.update(t, true, true, true, 110.0f);
+  for (int i = 0; i < 150; ++i, t += 20) b.update(t, false, true, true, 0.0f);   // Valve held open (bench)
+  check(b.checks() == 0, "hold: no check with the valve open");
+  for (int i = 0; i < 50; ++i, t += 20) b.update(t, true, true, true, 10.0f);
+  for (int i = 0; i < 150; ++i, t += 20) b.update(t, false, false, true, 0.0f);
+  check(b.checks() == 0, "hold: no check from a low pressure");
+}
+
+// The current trend: learned after 30 s of full drive, then high and low each warned.
+void currentTrend() {
+  using namespace pump_health;
+  CurrentTrend c;
+  c.begin(0.0f);
+  uint32_t t = 0;
+  bool learned = false;
+  auto run = [&](CurrentTrend &x, uint32_t ms, float amps) {
+    for (uint32_t i = 0; i < 25; ++i, t += 20) x.update(t, 0.0f, 0.0f);   // Off between runs
+    for (uint32_t i = 0; i < ms / 20; ++i, t += 20) learned = x.update(t, 100.0f, i < 10 ? amps * 3.0f : amps) || learned;   // A start surge first
+  };
+  for (int i = 0; i < 9; ++i) run(c, 3000, 6.0f);
+  check(c.usual() == 0.0f && !learned, "trend: not learned before 30 s of running");
+  for (int i = 0; i < 5; ++i) run(c, 3000, 6.0f);
+  check(learned && near(c.usual(), 6.0f, 0.1f), "trend: learned near 6 A, the surge left out");
+  CurrentTrend d;
+  d.begin(6.0f);
+  for (int i = 0; i < 6; ++i) run(d, 3000, 6.3f);
+  check(d.trend() == kTrendOk, "trend: 5 % over is fine");
+  CurrentTrend e;
+  e.begin(6.0f);
+  for (int i = 0; i < 2; ++i) run(e, 3000, 8.5f);
+  check(e.trend() == kTrendOk, "trend: not judged before 10 s of running");
+  for (int i = 0; i < 4; ++i) run(e, 3000, 8.5f);
+  check(e.trend() == kTrendHigh, "trend: 40 % over is high");
+  CurrentTrend g;
+  g.begin(6.0f);
+  for (int i = 0; i < 6; ++i) run(g, 3000, 3.5f);
+  check(g.trend() == kTrendLow, "trend: 40 % under is low");
+  g.relearn();
+  check(g.usual() == 0.0f && g.trend() == kTrendOk, "trend: relearn forgets it");
+  CurrentTrend z;
+  z.begin(0.2f);
+  check(z.usual() == 0.0f, "trend: a stored figure too small for a pump is ignored");
+}
+
+// Codes stored by firmware with fewer codes load, keeping theirs; the new ones start empty.
+void codesFromOlderFirmware() {
+  diag::Store a;
+  a.begin(3);
+  diag::Freeze f;
+  f.rpm = 4200;
+  a.report(diag::kTankLow, true, 12, f);
+  a.report(diag::kSupplyLow, true, 15, f);
+  diag::Store::Image img;
+  a.save(img);
+  // The same image as 26 codes long (the firmware before the health codes).
+  const uint32_t oldN = 26, len = 4 + oldN * sizeof(diag::Entry) + 4;
+  uint8_t buf[sizeof(diag::Store::Image)];
+  memcpy(buf, &img, 4 + oldN * sizeof(diag::Entry));
+  const uint32_t crc = diag::crc32(buf, len - 4);
+  memcpy(buf + len - 4, &crc, 4);
+  diag::Store b;
+  check(b.loadBytes(buf, len), "codes: an older, shorter image loads");
+  check(b.entry(diag::kTankLow).count == 1 && b.entry(diag::kTankLow).freeze.rpm == 4200 && b.entry(diag::kSupplyLow).count == 1,
+        "codes: its codes are kept");
+  check(b.entry(diag::kLineLeak).count == 0 && b.dirty(), "codes: the new ones start empty, and it is written back");
+  diag::Store c;
+  check(c.loadBytes(&img, sizeof(img)) && !c.dirty(), "codes: the current image loads");
+  buf[10] ^= 1;
+  check(!c.loadBytes(buf, len), "codes: a damaged image is refused");
+  check(!c.loadBytes(buf, len - 2), "codes: a wrong length is refused");
+  check(diag::infoOf(diag::kPumpCurrentLow).id[0] == 'P' && diag::infoOf(diag::kKeyOnNoPressure).severity == diag::kWarning,
+        "codes: the health codes are warnings");
+}
 } // namespace
 
 int main() {
@@ -428,6 +600,10 @@ int main() {
   valveTiming();
   pumpCurrent();
   settingsAdded();
+  keyOnCheck();
+  holdCheck();
+  currentTrend();
+  codesFromOlderFirmware();
   if (failures) {
     printf("%d failure(s)\n", failures);
     return 1;

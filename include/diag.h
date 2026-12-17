@@ -47,8 +47,13 @@ enum Code : uint8_t {
   kBrownoutReset = 24,
   // The tank.
   kTankLow = 25,
+  // The pump and line's health (pump_health.h): warnings, before a part fails outright.
+  kKeyOnNoPressure = 26,
+  kLineLeak = 27,
+  kPumpCurrentHigh = 28,
+  kPumpCurrentLow = 29,
 };
-constexpr uint8_t kCodeCount = 26;   // Index 0 unused
+constexpr uint8_t kCodeCount = 30;   // Index 0 unused
 
 enum Severity : uint8_t { kInfo = 0, kWarning = 1, kFault = 2 };
 
@@ -86,6 +91,10 @@ inline Info infoOf(uint8_t code) {
   case kCrashReset: return {"R23", "Restarted after a crash or watchdog", "Outputs off first; armed again", kWarning};
   case kBrownoutReset: return {"R24", "Restarted after a supply dip (brownout)", "Armed again", kWarning};
   case kTankLow: return {"T25", "Tank low", "Injection stopped (with tank protection on)", kInfo};
+  case kKeyOnNoPressure: return {"P26", "Key-on pump check: no line pressure (dead pump, empty tank or line, pump wire)", "Warned; injection still allowed", kWarning};
+  case kLineLeak: return {"P27", "Line pressure not held after the pump stops (valve or fitting leak)", "Warned", kWarning};
+  case kPumpCurrentHigh: return {"P28", "Pump drawing well over its usual current (clogging filter or nozzle?)", "Warned", kWarning};
+  case kPumpCurrentLow: return {"P29", "Pump drawing well under its usual current (worn pump or air in the line?)", "Warned", kWarning};
   default: return {"-", "", "", kInfo};
   }
 }
@@ -190,6 +199,26 @@ public:
     img.magic = kMagic;
     for (uint8_t c = 0; c < kCodeCount; ++c) { img.entries[c] = entries_[c]; img.entries[c].active = 0; }
     img.crc = crc32(&img, sizeof(img) - sizeof(img.crc));
+  }
+  // A stored image of any length this or an earlier firmware wrote (earlier ones had fewer
+  // codes): the codes it has are taken, the newer ones start empty. False if damaged.
+  bool loadBytes(const void *data, uint32_t len) {
+    const uint32_t head = sizeof(uint32_t), tail = sizeof(uint32_t);
+    if (len < head + tail + sizeof(Entry) || (len - head - tail) % sizeof(Entry) != 0) return false;
+    const uint32_t n = (len - head - tail) / sizeof(Entry);
+    if (n > kCodeCount) return false;
+    const uint8_t *b = static_cast<const uint8_t *>(data);
+    uint32_t magic, crc;
+    memcpy(&magic, b, head);
+    memcpy(&crc, b + len - tail, tail);
+    if (magic != kMagic || crc != crc32(b, len - tail)) return false;
+    for (uint8_t c = 0; c < kCodeCount; ++c) {
+      entries_[c] = Entry{};
+      if (c < n) memcpy(static_cast<void *>(&entries_[c]), b + head + c * sizeof(Entry), sizeof(Entry));
+      entries_[c].active = 0;
+    }
+    dirty_ = n != kCodeCount;   // Written back in the new length
+    return true;
   }
   // False (and nothing taken) for a damaged or foreign image.
   bool load(const Image &img) {

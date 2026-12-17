@@ -75,8 +75,9 @@ The board gets engine data from the car's CAN and decides everything itself.
      many earlier ones, have CAN there.
    - For an **aftermarket ECU**: its CAN bus.
 2. **Join the board's Wi-Fi.** Turn the ignition on. On a phone, join **WaterMeth-xxxx** with
-   password `watermeth`, then open `http://192.168.4.1`. Set your own Wi-Fi password first (in
-   the Wi-Fi section). The Wi-Fi turns off 15 minutes after power-up if nobody is connected,
+   password `watermeth`. The page opens by itself (a captive page); otherwise go to
+   `http://192.168.4.1`. Then set your own password in the Wi-Fi section (System tab); **Back to
+   watermeth** there returns to the default. The Wi-Fi turns off 15 minutes after power-up if nobody is connected,
    unless **Wi-Fi stays on** is set. It comes back at the next power-up.
 3. **Engine data on CAN:**
    - **OBD-II** (the default): the board asks the car for engine speed and manifold pressure
@@ -289,6 +290,20 @@ Each watches one thing, independently of the logic meant to get it right, with o
 | Memory | Free memory under 24 KB (W22) | Under 12 KB the Wi-Fi page is stopped: control first |
 | Brownout | The ESP32's own brownout detector | Restart (R24), armed again |
 
+### The pump and line's health (pump_health.h)
+
+Three checks that warn (codes P26–P29) before a part fails outright. None of them stops
+injection; the pump guard still does that when something actually fails.
+
+| Check | What it does | Catches |
+| --- | --- | --- |
+| Key-on | Within the first minute, once 12 V has been there 2 s, engine stopped, nothing else running and no fault: the pump runs flat out with the valve **shut** (nothing sprays) until the line pressure reaches the minimum line pressure (20 PSI if none is set), 1.2 s at most. Needs a line pressure transducer | A dead pump, an empty tank or line, a pump wire off (P26). Result on the serial port (`CHECK: key-on pump check ...`) and the Diagnostics tab |
+| Line holds | After every stop the shut valve must hold the pressure: from 0.3 s after the stop, losing over half of it (from at least 20 PSI) within 1.5 s, three stops running. Needs a transducer | A leaking solenoid valve (dribbling into the intake), a loose fitting, a leaking pump check valve (P27). A good hold clears it |
+| Pump current | The pump's usual current at full drive is learned over its first 30 s of spraying (start surges left out) and kept in flash. After 10 s of full drive in a power-up, that drive's average is compared with it | 30 % more: a clogging filter or nozzle (P28). 30 % less: a worn pump or air in the line (P29). **Relearn pump current** (Diagnostics tab) after fitting a new pump or nozzle |
+
+The bench test and the key-on check push against a shut valve, so they are left out of the
+current figures.
+
 ### Trouble codes (diag.h)
 
 Every condition above, and the pump guard's, is kept as a trouble code the way a car's ECU
@@ -313,6 +328,11 @@ dash's) only releases latched faults; the codes stay.
 | W16–W22 | The watchdogs, above |
 | R23, R24 | Restarted after a crash or watchdog; after a brownout |
 | T25 | Tank low |
+| P26 | Key-on pump check: no line pressure |
+| P27 | Line pressure not held after the pump stops (valve or fitting leak) |
+| P28, P29 | Pump drawing well over / under its usual current |
+
+Codes stored by older firmware are kept when it is updated (the new codes start empty).
 
 On the Frogdash build a watchdog's latched fault goes to the dash as 0x302 SAFETY_SHUTDOWN
 with the code number in byte 2; the pump guard's go with their own codes, as before.
@@ -383,8 +403,8 @@ Nothing of this firmware has run on a real PCB yet. Before the car:
 - **Tests:**
   - `test/test_pcb`.
   - `test/test_ecu_profiles`: checks every ECU signal against the dash's own decoder.
-- **`tools/web_ui_preview.py`** builds `preview/index.html`: the web page with a simulated
-  controller behind it, published as the [live preview](https://averyizatt.github.io/DIYWaterMethInjection/).
+- **`tools/web_ui_preview.py`** builds `preview/app.html` (the web page with a simulated
+  controller behind it) and `preview/index.html` (it in a phone-sized screen), published as the [live preview](https://averyizatt.github.io/DIYWaterMethInjection/).
   Run it after changing the page or the settings; CI runs it with `--check`.
 - **`include/ecu_profiles.h`** is generated from the dash's profiles. Regenerate it when they
   change: `python tools/ecu_profiles.py <path to frogdash>`.

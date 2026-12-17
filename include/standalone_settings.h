@@ -58,25 +58,25 @@ inline Info infoOf(uint8_t key) {
   case kProfile: return {"ecu", "ECU", "", 0, static_cast<uint16_t>(engine::kProfileCount - 1), 0, 1};
   case kBaseId: return {"base_id", "ECU broadcast base ID (0 = its default)", "", 0, 0x7FF, 0, 1};
   case kBitrateK: return {"bitrate", "CAN speed (0 = the ECU's own)", "kbit/s", 0, 1000, 0, 1};
-  case kListenOnly: return {"listen_only", "Only listen to the ECU, never acknowledge", "", 0, 1, 1, 1};
+  case kListenOnly: return {"listen_only", "Listen only (never acknowledge)", "", 0, 1, 1, 1};
   case kMapFrom: return {"map_from", "Manifold pressure from (0 CAN, 1 MAP sensor on the pressure input)", "", 0, 1, 0, 1};
   case kMapSensor: return {"map_sensor", "MAP sensor", "", 0, engine::kMapSensorCount, 1, 1};
   case kMapAt05X10: return {"map_at_05v", "MAP sensor at 0.5 V", "kPa", 0, 2000, 325, 10};
   case kMapAt45X10: return {"map_at_45v", "MAP sensor at 4.5 V", "kPa", 100, 6000, 2841, 10};
   case kLineFullPsi: return {"line_sensor_psi", "Line pressure transducer range, 0.5-4.5 V (0 = none fitted)", "psi", 0, 500, 0, 1};
-  case kLineMinPsi: return {"line_min_psi", "Line pressure at least, spraying (0 = no check)", "psi", 0, 300, 0, 1};
-  case kLineMaxPsi: return {"line_max_psi", "Line pressure at most (0 = no check)", "psi", 0, 500, 0, 1};
-  case kBaroX10: return {"baro", "Barometric pressure when not measured", "kPa", 700, 1100, 1013, 10};
+  case kLineMinPsi: return {"line_min_psi", "Minimum line pressure while spraying (0 = off)", "psi", 0, 300, 0, 1};
+  case kLineMaxPsi: return {"line_max_psi", "Maximum line pressure (0 = off)", "psi", 0, 500, 0, 1};
+  case kBaroX10: return {"baro", "Barometric pressure (if not measured)", "kPa", 700, 1100, 1013, 10};
   case kEngineDl: return {"engine_l", "Engine size", "L", 6, 90, 23, 10};
   case kFloatClosedWhenLow: return {"tank_switch_closed_when_low", "Tank switch closes when the tank is low", "", 0, 1, 0, 1};
   case kTankProtection: return {"tank_protection", "A low tank stops injection", "", 0, 1, 1, 1};
   case kWifiAlways: return {"wifi_always", "Wi-Fi stays on (0: off 15 min after power-up unless connected)", "", 0, 1, 0, 1};
   case kArmed: return {"armed", "Armed", "", 0, 1, 0, 1};
   case kDrive: return {"pump_drive", "Pump drive (0 full-on pulses, 1 PWM duty rising with boost)", "", 0, 1, 0, 1};
-  case kNozzleRatedPsi: return {"nozzle_rated_psi", "Line pressure the nozzle flow was measured at (0 = not known)", "psi", 0, 300, 0, 1};
+  case kNozzleRatedPsi: return {"nozzle_rated_psi", "Pressure the nozzle flow was measured at (0 = not known)", "psi", 0, 300, 0, 1};
   case kTankDl: return {"tank_l", "Tank size (0 = no fluid count)", "L", 0, 400, 0, 10};
-  case kValveLeadMs: return {"valve_lead_ms", "After a stop, the valve opens this long after the pump starts (0 = with the pump)", "ms", 0, 500, 0, 1};
-  case kPumpAmpsMaxX10: return {"pump_amps_max", "Pump current limit (10 A at most)", "A", 30, 100, 100, 10};
+  case kValveLeadMs: return {"valve_lead_ms", "Valve opens after the pump by (0 = together)", "ms", 0, 500, 0, 1};
+  case kPumpAmpsMaxX10: return {"pump_amps_max", "Pump current limit", "A", 30, 100, 100, 10};
   default: return {"", "", "", 0, 0, 0, 1};
   }
 }

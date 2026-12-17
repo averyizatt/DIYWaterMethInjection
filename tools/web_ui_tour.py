@@ -1,6 +1,6 @@
-"""Records a phone-sized tour of the PCB web page (preview/index.html, simulated board) as a .webm.
+"""Records a phone-sized tour of the PCB web page (preview/app.html, simulated board) as a .webm.
 
-    python tools/web_ui_tour.py preview/index.html tour.webm     # Needs playwright and Chrome
+    python tools/web_ui_tour.py preview/app.html tour.webm     # Needs playwright and Chrome
 """
 import shutil
 import sys

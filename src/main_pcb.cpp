@@ -42,6 +42,7 @@
 #include "pcb_led.h"
 #include "pcb_sensors.h"
 #include "pump_guard.h"
+#include "pump_health.h"
 #include "reset_guard.h"
 #include "status_light.h"
 #include "watchdogs.h"
@@ -51,7 +52,9 @@
 #endif
 
 #include <WebServer.h>
+#include <DNSServer.h>
 #include <WiFi.h>
+#include <esp_mac.h>
 #include "can_contract/firmware_update.h"
 #include "web_font.h"
 
@@ -66,6 +69,16 @@
 #include "web_ui.h"
 #endif
 
+// The version this was built from: include/fw_version.h, written by tools/fw_version.py.
+#if __has_include("fw_version.h")
+#include "fw_version.h"
+#endif
+#ifndef METH_FW_VERSION
+#define METH_FW_VERSION "unknown"
+#endif
+#ifndef METH_FW_COMMIT
+#define METH_FW_COMMIT "unknown"
+#endif
 #ifndef METH_FW_BUILD
 #define METH_FW_BUILD 0
 #endif
@@ -94,6 +107,12 @@ const char *const kBuildName = "Frogdash CAN";
 const char *const kImageMark = pcb::kImageMarkStandalone;
 const char *const kBuildName = "stand-alone";
 #endif
+
+// In the image as text, so the web page can read a firmware file's version before installing it.
+const char kVersionMark[] = "WMFW-VERSION=" METH_FW_VERSION " " METH_FW_COMMIT;
+const char *const kVersion = kVersionMark + 13;   // "1.2.1+ 89278f5c"
+// Under this the board runs from USB alone (on 12 V the XIAO is fed from it, so it never reads this low).
+constexpr float kUsbOnlyBelowV = 6.0f;
 
 inline bool elapsed(uint32_t now, uint32_t start, uint32_t intervalMs) { return static_cast<uint32_t>(now - start) >= intervalMs; }
 constexpr float kPsiPerKpa = 0.1450377f;
@@ -135,13 +154,14 @@ constexpr uint32_t kCrashHookRan = 0x50554D50UL;   // "PUMP"
 constexpr uint32_t kPumpTop = (1UL << pcb::PUMP_PWM_BITS) - 1;
 
 // The valve opens only with the pump (never without it), and shuts the moment it stops.
-void setPump(float duty, bool valve) {
+// Bench test only (valveAlone): the valve may be opened by hand with the pump off.
+void setPump(float duty, bool valve, bool valveAlone = false) {
   if (!(duty > 0.0f)) duty = 0.0f;
   if (duty > 100.0f) duty = 100.0f;
   pumpDuty = duty;
   pumpSetMs = millis();
   pumpRunning = duty > 0.0f;
-  valveOpen = valve && pumpRunning;
+  valveOpen = valve && (pumpRunning || valveAlone);
   reset_guard::notePump(resetRecord, pumpRunning);
   // The top count is full on (the framework holds the pin high for it).
   askedPumpCount = static_cast<uint32_t>(duty * kPumpTop / 100.0f + 0.5f);
@@ -149,7 +169,7 @@ void setPump(float duty, bool valve) {
   ledcWrite(pcb::PUMP, askedPumpCount);
   digitalWrite(pcb::SOLENOID, valveOpen ? HIGH : LOW);
 }
-void setPump(float duty) { setPump(duty, duty > 0.0f); }
+void setPump(float duty) { setPump(duty, duty > 0.0f, false); }
 
 // What the hardware holds now: the PWM's duty register and the valve pin's level (an OUTPUT
 // pin's input stays connected, so it reads the pin itself).
@@ -227,6 +247,23 @@ TaskHandle_t canTaskHandle = nullptr;
 flow::Valve valve;
 flow::Meter meter;
 flow::PumpCurrent pumpCurrent;
+// The pump and line's health checks (pump_health.h): warnings only.
+pump_health::KeyOnCheck keyOnCheck;
+pump_health::HoldCheck holdCheck;
+pump_health::CurrentTrend currentTrend;
+bool keyOnReported = false;
+const char *const kHealthStore = "health";   // The pump's learned usual current
+
+void loadUsualAmps() {
+  Preferences store;
+  float usual = 0.0f;
+  if (store.begin(kHealthStore, true)) { usual = store.getFloat("usualA", 0.0f); store.end(); }
+  currentTrend.begin(usual);
+}
+void saveUsualAmps(float amps) {
+  Preferences store;
+  if (store.begin(kHealthStore, false)) { store.putFloat("usualA", amps); store.end(); }
+}
 float testPsiSum = 0.0f;
 uint16_t testPsiCount = 0;
 float testPsi = 0.0f;   // Mean line pressure in the last pump test, at full drive
@@ -446,6 +483,7 @@ uint32_t restartAtMs = 0;
 bool injectionNeeded(uint32_t now);   // Each build's own, below
 bool canUpdateOpen();                 // Each build: a CAN transfer is under way
 WebServer server(80);
+DNSServer dns;   // Captive portal: every name the phone looks up points at the board, so its sign-in check opens the page
 bool wifiOn = false;
 uint32_t wifiClientSeenMs = 0;
 String wifiPassword;
@@ -508,38 +546,66 @@ void sendFont(const uint8_t *data, size_t size) {
 
 void saveWifiPassword(const String &pass);   // Each build keeps it its own way
 
+// Until the owner sets their own on the page, every board starts on "watermeth" (the page asks
+// for a new one).
+const char *const kDefaultWifiPassword = "watermeth";
+
+// Captive portal. A phone that joins asks a known address whether it has internet (Android
+// connectivitycheck.gstatic.com/generate_204, Apple captive.apple.com/hotspot-detect.html, Windows
+// www.msftconnecttest.com/connecttest.txt). The DNS server answers every name with the board, and any
+// request for a name that is not the board's own address is sent to the page: the phone sees a sign-in
+// page and opens it by itself. Typing any address in a browser lands on the page too.
+bool captiveRedirect() {
+  const String ip = WiFi.softAPIP().toString();
+  if (server.hostHeader() == ip) return false;
+  server.sendHeader("Location", String("http://") + ip + "/", true);
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(302, "text/plain", "");
+  return true;
+}
+
 // The routes both pages use; then the server starts.
 void addCommonRoutes() {
   server.on("/f/b6.woff2", HTTP_GET, [] { sendFont(web_font::kBarlow600, web_font::kBarlow600Size); });
   server.on("/f/b8.woff2", HTTP_GET, [] { sendFont(web_font::kBarlow800, web_font::kBarlow800Size); });
   server.on("/api/wifi", HTTP_POST, [] {
     const String pass = server.arg("password");
+    if (server.arg("board") == "1") { saveWifiPassword(""); replyResult(nullptr); return; }   // Back to the default
     if (pass.length() < 8 || pass.length() > 63) { replyResult("8 to 63 characters"); return; }
     saveWifiPassword(pass);
     replyResult(nullptr);
   });
   server.on("/update", HTTP_POST, [] { replyResult(uploadProblem); }, handleUpload);
+  server.onNotFound([] {
+    if (!captiveRedirect()) server.send(404, "text/plain", "not found");
+  });
   server.begin();
   wifiClientSeenMs = millis();
 }
 
 bool startAccessPoint() {
-  uint8_t mac[6];
-  WiFi.macAddress(mac);
+  uint8_t mac[6] = {};
+  esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);   // from eFuse: WiFi.macAddress() reads zeros before the driver runs
   char name[24];
   snprintf(name, sizeof(name), "WaterMeth-%02X%02X", mac[4], mac[5]);
   ssid = name;
   WiFi.mode(WIFI_AP);
-  // Until one is set on the web page: "watermeth" (the page asks for a new one).
-  const String pass = wifiPassword.length() >= 8 ? wifiPassword : String("watermeth");
+  const String pass = wifiPassword.length() >= 8 ? wifiPassword : String(kDefaultWifiPassword);
   wifiOn = WiFi.softAP(ssid.c_str(), pass.c_str());
-  Serial.printf("WIFI: %s \"%s\"; the page is at http://%s\n", wifiOn ? "access point" : "did not start", ssid.c_str(),
+  if (wifiOn) {
+    dns.setErrorReplyCode(DNSReplyCode::NoError);
+    dns.start(53, "*", WiFi.softAPIP());
+  }
+  Serial.printf("WIFI: %s \"%s\"; captive page at http://%s\n", wifiOn ? "access point" : "did not start", ssid.c_str(),
                 WiFi.softAPIP().toString().c_str());
+  if (wifiPassword.length() >= 8) Serial.println(F("WIFI: password: your own (set on the page)"));
+  else Serial.printf("WIFI: password: %s (the default: set your own on the page)\n", kDefaultWifiPassword);
   return wifiOn;
 }
 
 void stopWifi(const __FlashStringHelper *why) {
   Serial.println(why);
+  dns.stop();
   server.stop();
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_OFF);
@@ -553,6 +619,7 @@ void serviceAccessPoint(uint32_t now, bool alwaysOn) {
     stopWifi(F("WIFI: memory nearly gone; Wi-Fi off until the next power-up"));
     return;
   }
+  dns.processNextRequest();
   server.handleClient();
   if (WiFi.softAPgetStationNum() > 0) wifiClientSeenMs = now;
   if (!alwaysOn && elapsed(now, wifiClientSeenMs, kWifiIdleOffMs)) {
@@ -576,6 +643,47 @@ bool manualTestActive = false;
 uint8_t manualTestDuty = 0;
 uint32_t manualTestStartMs = 0;
 uint32_t manualTestLengthMs = kManualTestTimeoutMs;
+
+// ---------------------------------------------------------------------------
+// Bench test (stand-alone page): the pump and the valve switched by hand, apart or together, for
+// testing the wiring on the bench. Disarmed, engine stopped, no fault; each switch-on lasts
+// kBenchMaxMs at most, and the board's own checks (pump current, supply, tank) still stop it.
+// ---------------------------------------------------------------------------
+// Prime: pump flat out with the valve open, to push the air out of a new line (nozzle in a cup);
+// it stops by itself once the line pressure has held steady, or after kPrimeMaxMs.
+bool benchActive = false;
+bool benchPrime = false;
+uint8_t benchPumpPct = 0;
+bool benchValve = false;
+uint32_t benchStartMs = 0;
+constexpr uint32_t kBenchMaxMs = 30000;
+constexpr uint32_t kPrimeMaxMs = 10000;
+constexpr uint32_t kPrimeSteadyMs = 1500;   // Line pressure within kPrimeSteadyPsi this long: primed
+constexpr float kPrimeSteadyPsi = 3.0f;
+constexpr float kPrimeMinPsi = 10.0f;       // Under this it is not pressure yet, only flow
+// One bench session (from switching something on to all off), kept after it ends for the page.
+struct BenchRun {
+  bool seen = false;
+  uint32_t startMs = 0, ms = 0;
+  float ampsPeak = 0, ampsEnd = 0, psiPeak = -1, psiEnd = -1, voltsMin = 99;
+  char why[64] = "";
+};
+BenchRun benchRun, benchLast;
+float primeRefPsi = 0;
+uint32_t primeSteadySinceMs = 0;
+uint32_t benchLimitMs() { return benchPrime ? kPrimeMaxMs : kBenchMaxMs; }
+void benchOff(const char *why = "switched off") {
+  if (benchActive) {
+    benchRun.ms = millis() - benchRun.startMs;
+    snprintf(benchRun.why, sizeof(benchRun.why), "%s", why);
+    benchRun.seen = true;
+    benchLast = benchRun;
+  }
+  benchActive = false;
+  benchPrime = false;
+  benchPumpPct = 0;
+  benchValve = false;
+}
 
 uint8_t idleHoldFor(const ControlResult &result) {
   if (config.mode == InjectionMode::Off) return meth_tune::kHoldDisarmed;
@@ -691,7 +799,7 @@ bool send(const can_protocol::CanFrame &f) { return sendFrame(f.id, false, f.dat
 bool canHeardOnce() { return canHeardSinceBoot || bootCause == reset_guard::Cause::CanRestart; }
 
 bool injectionNeeded(uint32_t now) {
-  if (pumpDuty > 0.0f || manualTestActive) return true;
+  if (pumpDuty > 0.0f || manualTestActive || benchActive) return true;
   if (config.mode == InjectionMode::Off || !ecuData.mapFresh(now)) return false;
   return (ecuData.mapKpa - config.map.baroKpa) * kPsiPerKpa >= config.boost.startPsi - 1.0f;
 }
@@ -749,7 +857,7 @@ void handleConfigBroadcast(uint8_t len, const uint8_t *data) {
   }
   setArmedState(data[1] != 0U);
   config.tankProtectionEnabled = (data[6] & 0x01U) != 0U;
-  if (config.mode != InjectionMode::Off) { manualTestActive = false; manualTestDuty = 0; }
+  if (config.mode != InjectionMode::Off) { manualTestActive = false; manualTestDuty = 0; benchOff("armed"); }
   if (data[2] <= 100U && data[2] != tune.value[meth_tune::kMethPercent]) {
     tune.value[meth_tune::kMethPercent] = data[2];
     tuneChanged();
@@ -895,7 +1003,7 @@ void serviceCanHealth(uint32_t now) {
 
 uint8_t methState(const ControlResult &r) {
   using can_protocol::MethState;
-  if (manualTestActive) return static_cast<uint8_t>(MethState::TEST);
+  if (manualTestActive || benchActive) return static_cast<uint8_t>(MethState::TEST);
   // A low supply (cranking) only holds: it is not a fault to show on the dash.
   if (crashHold || guard.fault() != pump_guard::kNone || watchdogFault != diag::kNone || taskHold || r.failsafe != FailsafeReason::None ||
       r.overboostAssistFaultLatched) return static_cast<uint8_t>(MethState::FAULT);
@@ -1100,9 +1208,9 @@ void sendInfo() {
   char buf[400];
   const uint32_t now = millis();
   snprintf(buf, sizeof(buf),
-           "{\"build\":\"%08lX\",\"name\":\"WaterMethPCBFrogDash\",\"ssid\":\"%s\",\"armed\":%u,\"injecting\":%u,\"duty\":%.0f,"
+           "{\"build\":\"%s\",\"version\":\"" METH_FW_VERSION "\",\"name\":\"WaterMethPCBFrogDash\",\"ssid\":\"%s\",\"armed\":%u,\"injecting\":%u,\"duty\":%.0f,"
            "\"boost_psi\":%.1f,\"map_ok\":%u,\"dash\":%u,\"can_update\":%u,\"on_trial\":%u,\"uptime_s\":%lu,\"wifi_default\":%u,\"upload\":\"%s\"}",
-           static_cast<unsigned long>(METH_FW_BUILD), ssid.c_str(), armed ? 1 : 0, injectionNeeded(now) ? 1 : 0, pumpDuty,
+           kVersion, ssid.c_str(), armed ? 1 : 0, injectionNeeded(now) ? 1 : 0, pumpDuty,
            view.boostPsi, view.mapValid ? 1 : 0, commandSeen && !elapsed(now, lastCommandMs, 3000) ? 1 : 0, updater.active() ? 1 : 0,
            onTrial ? 1 : 0, static_cast<unsigned long>(now / 1000), wifiPassword.length() == 0 ? 1 : 0, uploadProblem ? uploadProblem : "");
   server.send(200, "application/json", buf);
@@ -1110,7 +1218,7 @@ void sendInfo() {
 
 void startWifi() {
   if (!startAccessPoint()) return;
-  server.on("/", HTTP_GET, [] { server.send_P(200, "text/html", web_update_ui::kPage); });
+  server.on("/", HTTP_GET, [] { if (!captiveRedirect()) server.send_P(200, "text/html", web_update_ui::kPage); });
   server.on("/api/info", HTTP_GET, sendInfo);
   addCommonRoutes();
 }
@@ -1217,7 +1325,7 @@ void setArmedState(bool on) {
 }
 
 bool injectionNeeded(uint32_t now) {
-  if (pumpDuty > 0.0f || manualTestActive) return true;
+  if (pumpDuty > 0.0f || manualTestActive || benchActive) return true;
   return config.mode != InjectionMode::Off && view.mapValid && view.boostPsi >= config.boost.startPsi - 1.0f;
 }
 // Firmware over CAN, as the Frogdash dash sends it (can_contract/firmware_update.h): from a PC
@@ -1322,7 +1430,7 @@ const char *saveSlot(uint8_t n, const char *name) {
 }
 
 const char *loadSlot(uint8_t n, uint32_t now) {
-  if (pumpDuty > 0.0f || manualTestActive) return "not while spraying";
+  if (pumpDuty > 0.0f || manualTestActive || benchActive) return "not while spraying";
   ProfileSlot slot;
   if (!readSlot(n, slot)) return "that profile is empty or damaged";
   meth_tune::Settings next;
@@ -1470,6 +1578,7 @@ bool waitingForData(uint32_t now) { return !ecuData.mapFresh(now) || (rpmRequire
 // ---- Pump test, settings and actions: shared by the web page and serial commands ----
 const char *startTest(uint8_t seconds, uint32_t now) {
   if (config.mode != InjectionMode::Off) return "disarm first";
+  benchOff("test spray started");
   if (crashHold || !guard.allows() || watchdogFault != diag::kNone || taskHold) return "clear the fault first";
   if (config.tankProtectionEnabled && floatSensor.isLow()) return "the tank is low";
   if (ecuData.rpmFresh(now) && ecuData.rpm > 0) return "not with the engine running";
@@ -1477,6 +1586,31 @@ const char *startTest(uint8_t seconds, uint32_t now) {
   manualTestDuty = 100;
   manualTestStartMs = now;
   manualTestLengthMs = (seconds < 1 ? 1 : seconds > 5 ? 5 : seconds) * 1000UL;
+  return nullptr;
+}
+
+// Bench test: the pump at pumpPct (0 = off) and the valve open or shut. Both off ends it. Every call
+// starts the 30 s again. prime: pump and valve on until the line pressure holds steady (or 10 s).
+const char *benchSet(int pumpPct, bool valveOn, bool prime, uint32_t now) {
+  if (prime) { pumpPct = 100; valveOn = true; }
+  if (pumpPct <= 0 && !valveOn) { benchOff(); return nullptr; }
+  if (config.mode != InjectionMode::Off) return "disarm first";
+  if (guard.hold() == pump_guard::kSupplyLow) return "12 V supply low: power the board on pins 4/9";
+  if (crashHold || !guard.allows() || watchdogFault != diag::kNone || taskHold) return "clear the fault first";
+  if (pumpPct > 0 && config.tankProtectionEnabled && floatSensor.isLow()) return "the tank is low";
+  if (ecuData.rpmFresh(now) && ecuData.rpm > 0) return "not with the engine running";
+  manualTestActive = false;
+  manualTestDuty = 0;
+  if (!benchActive) {
+    benchRun = BenchRun();
+    benchRun.startMs = now;
+  }
+  benchActive = true;
+  benchPrime = prime;
+  primeSteadySinceMs = 0;
+  benchPumpPct = static_cast<uint8_t>(pumpPct > 100 ? 100 : pumpPct);
+  benchValve = valveOn;
+  benchStartMs = now;
   return nullptr;
 }
 
@@ -1506,7 +1640,12 @@ const char *doAction(const char *action, uint8_t seconds, uint32_t now) {
   if (strcmp(action, "arm") == 0) { setArmedState(true); manualTestActive = false; return nullptr; }
   if (strcmp(action, "disarm") == 0) { setArmedState(false); return nullptr; }
   if (strcmp(action, "test") == 0) return startTest(seconds, now);
-  if (strcmp(action, "stop") == 0) { manualTestActive = false; manualTestDuty = 0; return nullptr; }
+  if (strcmp(action, "relearn") == 0) {   // A new pump or nozzle: learn its usual current again
+    currentTrend.relearn();
+    saveUsualAmps(0.0f);
+    return nullptr;
+  }
+  if (strcmp(action, "stop") == 0) { manualTestActive = false; manualTestDuty = 0; benchOff("stopped"); return nullptr; }
   if (strcmp(action, "clear") == 0) { clearFaults(); return nullptr; }
   if (strcmp(action, "clear_codes") == 0) { codes.clear(); return nullptr; }
   if (strcmp(action, "refilled") == 0) {
@@ -1600,10 +1739,8 @@ void sendMeta() {
   out += "],\"ssid\":\"";
   out += ssid;
   out += "\",\"build\":\"";
-  char build[12];
-  snprintf(build, sizeof(build), "%08lX", static_cast<unsigned long>(METH_FW_BUILD));
-  out += build;
-  out += "\"}";
+  out += kVersion;
+  out += "\",\"version\":\"" METH_FW_VERSION "\"}";
   server.send(200, "application/json", out);
 }
 
@@ -1611,7 +1748,7 @@ void sendState() {
   const uint32_t now = millis();
   char buf[1400];
   const pcb_can::Health h = pcb_can::health();
-  const char *state = manualTestActive ? "pump test" : pumpDuty > 0.0f ? "spraying" : !guard.allows() || crashHold || watchdogFault || taskHold ? "fault"
+  const char *state = manualTestActive ? "pump test" : benchActive ? "bench test" : pumpDuty > 0.0f ? "spraying" : !guard.allows() || crashHold || watchdogFault || taskHold ? "fault"
                     : config.mode == InjectionMode::Off ? "not armed" : "armed";
   const char *fault = guard.fault() != pump_guard::kNone ? pump_guard::name(guard.fault())
                     : guard.hold() == pump_guard::kSupplyLow ? "12 V supply low" : guard.hold() == pump_guard::kSupplyHigh ? "12 V supply too high"
@@ -1624,7 +1761,7 @@ void sendState() {
            "\"can\":{\"up\":%d,\"kbit\":%lu,\"listen\":%d,\"bus_off\":%d,\"tx_err\":%lu,\"rx_err\":%lu,\"frames\":%lu,\"age_ms\":%lu},"
            "\"on_ms\":%u,\"cycle_ms\":%u,\"unsaved\":%d,\"uptime_s\":%lu,\"reset\":\"%s\",\"crashes\":%u,\"trips\":%u,"
            "\"wifi_default\":%d,\"upload\":\"%s\",",
-           state, manualTestActive ? "pump test" : holdText(governor.hold()), fault, armed ? 1 : 0, pumpDuty, view.boostPsi,
+           state, manualTestActive ? "pump test" : benchActive ? "bench test" : holdText(governor.hold()), fault, armed ? 1 : 0, pumpDuty, view.boostPsi,
            view.mapKpa, view.mapValid ? 1 : 0, config.map.baroKpa, barometer.learned() ? 1 : 0, view.rpm, view.rpmValid ? 1 : 0,
            intakeInputs.preInput() == 0 || intakeInputs.postInput() == 0 ? String(intakeInputs.preInput() == 0 ? preC : postC, 1).c_str() : "null",
            intakeInputs.preInput() == 1 || intakeInputs.postInput() == 1 ? String(intakeInputs.preInput() == 1 ? preC : postC, 1).c_str() : "null",
@@ -1656,6 +1793,34 @@ void sendState() {
            watchdogFault ? diag::infoOf(watchdogFault).text : "", codes.activeOfSeverity(diag::kFault),
            codes.activeOfSeverity(diag::kWarning), static_cast<unsigned long>(codes.events()), codes.any() ? 1 : 0, powerUps);
   out += buf;
+  {
+    const uint32_t limit = benchLimitMs(), ran = now - benchStartMs < limit ? now - benchStartMs : limit;
+    snprintf(buf, sizeof(buf), "\"bench\":{\"on\":%d,\"prime\":%d,\"pump\":%u,\"valve\":%d,\"left_s\":%lu,\"last\":", benchActive ? 1 : 0,
+             benchPrime ? 1 : 0, static_cast<unsigned>(benchPumpPct), benchValve ? 1 : 0,
+             static_cast<unsigned long>(benchActive ? (limit - ran + 999) / 1000 : 0));
+    out += buf;
+    if (benchLast.seen) {
+      snprintf(buf, sizeof(buf), "{\"s\":%.1f,\"amps_peak\":%.2f,\"amps_end\":%.2f,\"psi_peak\":%s,\"psi_end\":%s,\"v_min\":%.1f,\"why\":\"%s\"}},",
+               benchLast.ms / 1000.0f, benchLast.ampsPeak, benchLast.ampsEnd,
+               benchLast.psiPeak >= 0 ? String(benchLast.psiPeak, 0).c_str() : "null",
+               benchLast.psiEnd >= 0 ? String(benchLast.psiEnd, 0).c_str() : "null", benchLast.voltsMin, benchLast.why);
+      out += buf;
+    } else {
+      out += "null},";
+    }
+  }
+  {
+    const float hp = holdCheck.lastStartPsi(), he = holdCheck.lastEndPsi();
+    snprintf(buf, sizeof(buf),
+             "\"health\":{\"keyon\":\"%s\",\"keyon_psi\":%.0f,\"keyon_ms\":%lu,\"hold_checks\":%lu,\"hold_from\":%s,\"hold_to\":%s,"
+             "\"leak\":%d,\"usual_a\":%s,\"drive_a\":%s,\"learn_s\":%lu,\"trend\":%u},",
+             pump_health::keyOnText(keyOnCheck.result()), keyOnCheck.peakPsi(), static_cast<unsigned long>(keyOnCheck.msTaken()),
+             static_cast<unsigned long>(holdCheck.checks()), hp >= 0 ? String(hp, 0).c_str() : "null", he >= 0 ? String(he, 0).c_str() : "null",
+             holdCheck.leaking() ? 1 : 0, currentTrend.usual() > 0 ? String(currentTrend.usual(), 2).c_str() : "null",
+             currentTrend.driveAverage() > 0 ? String(currentTrend.driveAverage(), 2).c_str() : "null",
+             static_cast<unsigned long>(currentTrend.fullMs() / 1000), currentTrend.trend());
+    out += buf;
+  }
   out += "\"values\":{";
   bool first = true;
   for (uint8_t k = 1; k <= standalone::kTuneShown; ++k) {
@@ -1729,7 +1894,7 @@ void sendProfiles() {
 
 void startWifi() {
   if (!startAccessPoint()) return;
-  server.on("/", HTTP_GET, [] { server.send_P(200, "text/html", web_ui::kPage); });
+  server.on("/", HTTP_GET, [] { if (!captiveRedirect()) server.send_P(200, "text/html", web_ui::kPage); });
   server.on("/api/meta", HTTP_GET, sendMeta);
   server.on("/api/state", HTTP_GET, sendState);
   server.on("/api/set", HTTP_POST, [] {
@@ -1740,11 +1905,8 @@ void startWifi() {
   server.on("/api/action", HTTP_POST, [] {
     replyResult(doAction(server.arg("a").c_str(), static_cast<uint8_t>(server.arg("s").toInt()), millis()));
   });
-  server.on("/api/wifi", HTTP_POST, [] {
-    const String pass = server.arg("password");
-    if (pass.length() < 8 || pass.length() > 63) { replyResult("8 to 63 characters"); return; }
-    saveWifiPassword(pass);
-    replyResult(nullptr);
+  server.on("/api/bench", HTTP_POST, [] {
+    replyResult(benchSet(server.arg("pump").toInt(), server.arg("valve").toInt() != 0, server.arg("prime") == "1", millis()));
   });
   server.on("/api/codes", HTTP_GET, sendCodes);
   server.on("/api/profiles", HTTP_GET, sendProfiles);
@@ -1876,11 +2038,15 @@ void loadCodes() {
   if (store.begin("diag", false)) {
     powerUps = static_cast<uint16_t>(store.getUShort("powerups", 0) + 1);
     store.putUShort("powerups", powerUps);
-    diag::Store::Image *img = new diag::Store::Image;
-    if (store.getBytes("codes", img, sizeof(*img)) == sizeof(*img) && !codes.load(*img)) {
-      Serial.println(F("CODES: the stored codes failed their check; starting a fresh list"));
+    // Any length: an image from firmware with fewer codes keeps its codes (loadBytes).
+    const size_t len = store.getBytesLength("codes");
+    if (len > 0 && len <= sizeof(diag::Store::Image)) {
+      uint8_t *buf = new uint8_t[len];
+      if (store.getBytes("codes", buf, len) != len || !codes.loadBytes(buf, len)) {
+        Serial.println(F("CODES: the stored codes failed their check; starting a fresh list"));
+      }
+      delete[] buf;
     }
-    delete img;
     store.end();
   }
   codes.begin(powerUps);
@@ -1922,9 +2088,15 @@ void recordCodes(uint32_t now, bool late, uint32_t keeperTripsNew) {
   const uint32_t s = now / 1000;
   const diag::Freeze f = freezeNow();
   for (uint8_t c = pump_guard::kShort; c <= pump_guard::kOverPressure; ++c) codes.report(c, guard.fault() == c, s, f);
-  codes.report(diag::kSupplyLow, guard.hold() == pump_guard::kSupplyLow, s, f);
+  // On USB alone on the bench these are expected, not faults: not stored.
+  const bool usbOnly = board.supplyV < kUsbOnlyBelowV;
+  codes.report(diag::kSupplyLow, guard.hold() == pump_guard::kSupplyLow && !usbOnly, s, f);
   codes.report(diag::kSupplyHigh, guard.hold() == pump_guard::kSupplyHigh, s, f);
-  codes.report(diag::kSensorRail, railBad.update(now, !board.railOk, 1000), s, f);
+  codes.report(diag::kKeyOnNoPressure, keyOnCheck.result() == pump_health::kKeyOnNoPressure, s, f);
+  codes.report(diag::kLineLeak, holdCheck.leaking(), s, f);
+  codes.report(diag::kPumpCurrentHigh, currentTrend.trend() == pump_health::kTrendHigh, s, f);
+  codes.report(diag::kPumpCurrentLow, currentTrend.trend() == pump_health::kTrendLow, s, f);
+  codes.report(diag::kSensorRail, railBad.update(now, !board.railOk && !usbOnly, 1000), s, f);
   codes.report(diag::kLineSensor, lineSensorBad.update(now, lineFullScale() > 0.0f && board.railOk && !board.lineValid, 1000), s, f);
   codes.report(diag::kMapSensor, mapSensorBad.update(now, mapSensorFailed && board.railOk, 1000), s, f);
   codes.report(diag::kEngineDataLost, dataLost.update(now, armed && engineDataSeen && waitingForData(now), 2000), s, f);
@@ -1981,9 +2153,25 @@ bool selfTestDone = false;
 // Shortly after power-up, with the pump never on yet: the current sense should read about
 // nothing. A reading over 1 A is the pump guard's "stuck on"; between that and 0.3 A the
 // current sense itself is off (its amplifier or shunt), and the current checks may be wrong.
+// On USB alone (no 12 V) the sensor supply and the 12 V checks mean nothing: it says so, and runs
+// once 12 V has been there half a second.
+bool selfTestSaidUsb = false;
+uint32_t selfTest12VSinceMs = 0;
 void selfTest(uint32_t now) {
   if (selfTestDone || now < 600) return;
+  if (board.supplyV < kUsbOnlyBelowV) {
+    selfTest12VSinceMs = 0;
+    if (!selfTestSaidUsb) {
+      selfTestSaidUsb = true;
+      Serial.printf("SELFTEST: no 12 V (%.2f V): running on USB alone. The pump, valve, sensor supply and CAN need 12 V on "
+                    "pins 4/9; tested once it comes\n", board.supplyV);
+    }
+    return;
+  }
+  if (selfTest12VSinceMs == 0) selfTest12VSinceMs = now | 1;
+  if (!elapsed(now, selfTest12VSinceMs, 500)) return;
   selfTestDone = true;
+  if (pumpDuty > 0.0f || manualTestActive || benchActive) return;   // 12 V came while running: nothing at rest to check
   const bool ampsOk = board.amps < pump_guard::kOpenAmps;
   if (!ampsOk && board.amps < pump_guard::kStuckAmps) codes.event(diag::kCurrentSenseOffset, now / 1000, freezeNow());
   Serial.printf("SELFTEST: pump current at rest %.2f A %s; sensor supply %.2f V %s; 12 V %.2f V; outputs read back %s\n", board.amps,
@@ -2020,7 +2208,7 @@ void setup() {
   Serial.setTxTimeoutMs(0);   // Never stall control for a computer that is not reading
 #endif
   Serial.println();
-  Serial.printf("BOOT: water/meth PCB rev D, %s build %08lX (%s)\n", kBuildName, static_cast<unsigned long>(METH_FW_BUILD), kImageMark);
+  Serial.printf("BOOT: water/meth PCB rev D, %s build, version %s (%s)\n", kBuildName, kVersion, kImageMark);
   Serial.printf("BOOT: last reset: %s%s; crashes this ignition cycle: %u%s\n", reset_guard::name(bootCause),
                 pumpWasOn ? ", with the pump running" : "", static_cast<unsigned>(resetRecord.crashes),
                 bootCause == reset_guard::Cause::Crash ? (crashHookRan ? " (pump and valve switched off first)" : "") : "");
@@ -2036,6 +2224,7 @@ void setup() {
   }
 
   loadCodes();
+  loadUsualAmps();
   setupBuild();
   if (bootCause == reset_guard::Cause::Crash) codes.event(diag::kCrashReset, 0, diag::Freeze{});
   if (bootCause == reset_guard::Cause::Brownout) codes.event(diag::kBrownoutReset, 0, diag::Freeze{});
@@ -2127,10 +2316,54 @@ void loop() {
     manualTestActive = false;
     manualTestDuty = 0;
   }
+  if (benchActive) {
+    // The session's readings, for the page once it ends.
+    if (board.amps > benchRun.ampsPeak) benchRun.ampsPeak = board.amps;
+    benchRun.ampsEnd = board.amps;
+    if (board.supplyV < benchRun.voltsMin) benchRun.voltsMin = board.supplyV;
+    if (board.lineValid) {
+      if (board.linePsi > benchRun.psiPeak) benchRun.psiPeak = board.linePsi;
+      benchRun.psiEnd = board.linePsi;
+    }
+    static char primed[64];
+    if (elapsed(now, benchStartMs, benchLimitMs())) {
+      benchOff(benchPrime ? (lineFullScale() > 0.0f ? "10 s prime, pressure never steadied" : "10 s prime done") : "30 s limit");
+    } else if (config.mode != InjectionMode::Off) {
+      benchOff("armed");
+    } else if (!guard.allows()) {
+      benchOff("stopped by the board's checks (see the codes)");
+    } else if (benchPumpPct > 0 && config.tankProtectionEnabled && board.tankLow) {
+      benchOff("tank low");
+    } else if (benchPrime && lineFullScale() > 0.0f && board.lineValid) {
+      // Primed once the pressure has held within a few PSI for 1.5 s.
+      if (board.linePsi < kPrimeMinPsi || fabsf(board.linePsi - primeRefPsi) > kPrimeSteadyPsi) {
+        primeRefPsi = board.linePsi;
+        primeSteadySinceMs = now | 1;
+      } else if (primeSteadySinceMs && elapsed(now, primeSteadySinceMs, kPrimeSteadyMs)) {
+        snprintf(primed, sizeof(primed), "primed: pressure steady at %.0f PSI", board.linePsi);
+        benchOff(primed);
+      }
+    }
+  }
   ControlResult result = controller.update(readings, config, blend);
+  // The key-on pump check: engine stopped, nothing else running, no fault; the valve stays shut.
+  pump_health::KeyOnCheck::Pass kp;
+  kp.now = now;
+  kp.supplyOk = board.supplyV >= kUsbOnlyBelowV;
+  kp.sensorReady = lineFullScale() > 0.0f && board.lineValid;
+  kp.allowed = !manualTestActive && !benchActive && !result.pump.enabled && !(view.rpmValid && view.rpm > 0) && guard.allows() &&
+               watchdogFault == diag::kNone && !taskHold && !crashHold && !(config.tankProtectionEnabled && board.tankLow);
+  kp.pressureValid = board.lineValid;
+  kp.psi = board.linePsi;
+  kp.targetPsi = guardLimits().minPsi;
+  const bool keyOnRun = keyOnCheck.update(kp);
   float duty = 0.0f;
-  if (manualTestActive) {
+  if (keyOnRun) {
+    duty = 100.0f;
+  } else if (manualTestActive) {
     duty = governor.manual(now, tune, manualTestDuty);
+  } else if (benchActive) {
+    duty = benchPumpPct;
   } else {
     in.wantSpray = result.pump.enabled && !crashHold && guard.allows() && watchdogFault == diag::kNone && !taskHold;
     in.idleHold = idleHoldFor(result);
@@ -2155,30 +2388,45 @@ void loop() {
   gp.pressureValid = board.lineValid;
   gp.pressurePsi = board.linePsi;
   gp.pressureFitted = gp.pressureFitted && lineFullScale() > 0.0f;
-  gp.steadyFromPct = manualTestActive ? 99.5f : steadyFromPct();
+  gp.steadyFromPct = manualTestActive || benchActive || keyOnRun ? 99.5f : steadyFromPct();
   guard.update(now, gp);
   // No spray lasts longer than the pulse timing allows, whatever the pulse timing does.
-  if (runLimit.update(now, duty > 0.0f, tune.value[meth_tune::kMaxSprayS], tune.value[meth_tune::kRestS]) && watchdogFault == diag::kNone) {
+  if (runLimit.update(now, duty > 0.0f && !benchActive, tune.value[meth_tune::kMaxSprayS], tune.value[meth_tune::kRestS]) && watchdogFault == diag::kNone) {
     watchdogFault = diag::kPumpRunTooLong;
     Serial.printf("SAFETY: the pump's on-time passed %lu s without its rest; off, latched\n", static_cast<unsigned long>(runLimit.limit() / 1000));
   }
   if (!guard.allows() || watchdogFault != diag::kNone || taskHold) {
     duty = 0.0f;
     if (manualTestActive) { manualTestActive = false; manualTestDuty = 0; }
+    benchOff("fault");
   }
-  setPump(duty, valve.update(now, duty > 0.0f, valveLeadMs()));
+  const bool valveWanted = valve.update(now, duty > 0.0f, valveLeadMs());
+  setPump(duty, benchActive ? benchValve : keyOnRun ? false : valveWanted, benchActive);
+  if (!keyOnReported && keyOnCheck.result() >= pump_health::kKeyOnPassed) {
+    keyOnReported = true;
+    if (keyOnCheck.result() == pump_health::kKeyOnSkipped) Serial.println(F("CHECK: key-on pump check not run (no line sensor, engine running, or interrupted)"));
+    else Serial.printf("CHECK: key-on pump check %s: %.0f PSI in %lu ms, valve shut\n", pump_health::keyOnText(keyOnCheck.result()),
+                       keyOnCheck.peakPsi(), static_cast<unsigned long>(keyOnCheck.msTaken()));
+  }
 
   // Flow, from the line pressure when the nozzle was measured at a known pressure.
   flow::Pass fp;
   fp.valveOpen = valveOpen;
   fp.dutyPct = duty;
-  fp.pwm = pwmDriveChosen() && !manualTestActive;
+  fp.pwm = pwmDriveChosen() && !manualTestActive && !benchActive;
   fp.nozzleMlMin = tune.value[meth_tune::kNozzleMlMin];
   fp.ratedPsi = nozzleRatedPsi();
   fp.pressureValid = board.lineValid;
   fp.linePsi = board.linePsi;
   meter.update(now, flow::estimate(fp, flowFromLine));
   pumpCurrent.update(now, duty, board.amps);
+  // Health: the line holding its pressure after each stop, and the pump's current against its usual
+  // (spraying only: the bench and key-on runs push against a shut valve and draw differently).
+  holdCheck.update(now, duty > 0.0f, valveOpen, board.lineValid && lineFullScale() > 0.0f, board.linePsi);
+  if (currentTrend.update(now, benchActive || keyOnRun ? 0.0f : duty, board.amps)) {
+    saveUsualAmps(currentTrend.usual());
+    Serial.printf("CHECK: the pump's usual current learned: %.2f A at full drive\n", currentTrend.usual());
+  }
   // The line pressure during a pump test, for measuring the nozzle at a known pressure.
   if (manualTestActive && !testWasActive) { testPsiSum = 0.0f; testPsiCount = 0; testPsi = 0.0f; }
   testWasActive = manualTestActive;

@@ -19,7 +19,7 @@ Two boards, each with its own firmware (PlatformIO environments):
     the board's own Wi-Fi.
   - **WaterMethPCBFrogDash**: the Frogdash dash's CAN protocol.
   - The stand-alone build's phone page has a [live preview](https://averyizatt.github.io/DIYWaterMethInjection/)
-    (`preview/index.html`, built by `python tools/web_ui_preview.py` after editing
+    (`preview/`, built by `python tools/web_ui_preview.py` after editing
     `include/web_ui.h` or the settings; CI fails if it is out of date).
 
 Firmware for the car's water/meth and knock controller: an ESP32-S3 DevKitC-1 with an

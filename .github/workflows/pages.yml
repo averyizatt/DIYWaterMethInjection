@@ -1,6 +1,6 @@
 name: Deploy preview/ to GitHub Pages
 
-# The PCB web page's live preview (tools/web_ui_preview.py builds preview/index.html from
+# The PCB web page's live preview (tools/web_ui_preview.py builds preview/app.html and index.html from
 # include/web_ui.h and the settings headers; the firmware workflow checks it is current).
 
 on:
