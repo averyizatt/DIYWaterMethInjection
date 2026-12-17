@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "can_contract/can_protocol.h"   // DIYComfortControlModule, next to this repository
 #include "diag.h"
 #include "flow_estimate.h"
 #include "watchdogs.h"
@@ -584,6 +585,49 @@ void codesFromOlderFirmware() {
   check(diag::infoOf(diag::kPumpCurrentLow).id[0] == 'P' && diag::infoOf(diag::kKeyOnNoPressure).severity == diag::kWarning,
         "codes: the health codes are warnings");
 }
+// The dash names the board's codes from the shared contract's table (extension 11): the same
+// numbers, ids and severities as diag.h. And the board status frame carries what it should.
+void dashContract() {
+  namespace mbc = can_protocol::meth_board_code;
+  check(mbc::COUNT == diag::kCodeCount, "contract: as many board codes as diag.h");
+  uint8_t seen = 0;
+  for (const mbc::Info &i : mbc::TABLE) {
+    const diag::Info d = diag::infoOf(i.code);
+    check(strcmp(d.id, i.id) == 0 && d.severity == i.severity, "contract: each code's id and severity match diag.h");
+    ++seen;
+  }
+  check(seen == diag::kCodeCount - 1, "contract: every code 1..29 is in the table");
+  can_protocol::MethBoardStatus b;
+  b.line_psi = 152.3f;
+  b.pump_amps = 6.2f;
+  b.supply_v = 13.8f;
+  b.flow_ml_min = 410.0f;
+  b.fluid_left_pct = -1;
+  b.flags = can_protocol::meth_board_flag::VALVE_OPEN | can_protocol::meth_board_flag::LINE_LEAK;
+  b.keyon = can_protocol::meth_board_keyon::NO_PRESSURE;
+  b.warnings = 2;
+  b.faults = 1;
+  const can_protocol::CanFrame f = can_protocol::packMethBoardStatus(b);
+  can_protocol::MethBoardStatus r;
+  check(can_protocol::unpackMethBoardStatus(f, r), "contract: board status unpacks");
+  check(near(r.line_psi, 152.3f, 0.06f) && near(r.pump_amps, 6.2f, 0.06f) && near(r.supply_v, 13.8f, 0.06f) && near(r.flow_ml_min, 410.0f, 5.1f),
+        "contract: line pressure past 127.5 PSI, current, supply and flow survive");
+  check(r.fluid_left_pct == -1 && r.flags == b.flags && r.keyon == b.keyon && r.warnings == 2 && r.faults == 1, "contract: flags, key-on and counts survive");
+  can_protocol::MethBoardStatus none;
+  check(can_protocol::unpackMethBoardStatus(can_protocol::packMethBoardStatus(none), r) && r.line_psi < 0 && r.pump_amps < 0 && r.flow_ml_min < 0,
+        "contract: no readings say so");
+  const uint8_t active[9] = {7, 9, 26, 27, 28, 3, 4, 5, 6};
+  const can_protocol::CanFrame c = can_protocol::packMethBoardCodes(active, 9);
+  check(c.id == can_protocol::ID_METH_BOARD_CODES && c.data[0] == 9 && c.data[1] == 7 && c.data[7] == 4, "contract: active codes, first seven");
+  // Extension 12: the engine pressure node's oil and fuel, and "no reading".
+  can_protocol::EnginePressureNode n;
+  n.oil_psi = 58.7f;
+  n.fuel_psi = -1.0f;
+  n.sequence = 200;
+  can_protocol::EnginePressureNode back;
+  check(can_protocol::unpackEnginePressureNode(can_protocol::packEnginePressureNode(n), back) && near(back.oil_psi, 58.7f, 0.06f) &&
+        back.fuel_psi < 0.0f && back.sequence == 200, "contract: pressure node oil, no fuel, sequence");
+}
 } // namespace
 
 int main() {
@@ -604,6 +648,7 @@ int main() {
   holdCheck();
   currentTrend();
   codesFromOlderFirmware();
+  dashContract();
   if (failures) {
     printf("%d failure(s)\n", failures);
     return 1;

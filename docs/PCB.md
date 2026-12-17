@@ -54,8 +54,9 @@ publishes both PCB images to the `watermeth-pcb-latest` release, never to `water
 - **Intake air:** GM-style thermistors (the usual two-wire intake air sensor). Put one before
   the nozzle, on either input; the board finds which. A second one after the nozzle shows the
   cooling.
-- **Pressure input:** either a line pressure transducer (0.5–4.5 V, 100–250 psi) between the pump
-  and the nozzle, or (stand-alone only) a MAP sensor. Not both. See
+- **Pressure input:** either a line pressure transducer (0.5–4.5 V, 100–250 psi) between the
+  check valve and the solenoid valve (see [Plumbing order](#plumbing-order)), or (stand-alone
+  only) a MAP sensor. Not both. See
   [The pressure input](#the-pressure-input-line-pressure-and-flow).
 - **Solenoid valve:** a normally closed 12 V valve, up to 2 A, at the nozzle end of the line.
   It opens with the pump and shuts the moment the pump stops, so the line does not dribble
@@ -163,8 +164,9 @@ The same settings at 115200 baud: `help`, `show`, `set start_psi 3.5`, `arm`, `d
 The pressure input takes one 0.5–4.5 V ratiometric sensor (read as a share of the measured
 sensor supply, so the supply's drift cancels). Choose it under **Hardware**:
 
-- **Line pressure transducer** (the usual choice, 100–250 psi) between the pump and the
-  nozzle. Set its range. It gives:
+- **Line pressure transducer** (the usual choice, 100–250 psi) between the check valve and
+  the solenoid valve: ahead of the valve, never after it (see [Plumbing order](#plumbing-order)).
+  Set its range. It gives:
   - **No line pressure** and **line pressure too high** checks (below).
   - **Flow from pressure.** A nozzle's flow goes with the square root of the pressure across
     it, so once the nozzle has been measured at a known pressure:
@@ -213,13 +215,48 @@ The pump's current is measured on every 20 ms pass (5 mΩ shunt, INA240, 0.1 V p
 - **At power-up** the current sense is checked with the pump off: over 0.3 A (but under the
   stuck-on 1 A) sets code S12, a current sense reading off.
 
+## Plumbing order
+
+**Tank → filter → pump → check valve → pressure transducer (on a tee) → solenoid valve → nozzle**
+
+- **Tank above the pump.** The pump is gravity-fed: sitting above the fluid it runs but does
+  not prime. The filter goes on the inlet, before the pump.
+- **Check valve straight after the pump**, pointing away from it. It keeps the line full, and
+  stops the pressure leaking back through the pump once it stops.
+- **Transducer between the check valve and the solenoid valve.** Two checks need it to see the
+  line with the valve shut:
+  - The **key-on pump check** runs the pump for about a second with the valve shut and expects
+    pressure. After the valve the transducer would never see any: a false P26 at every start.
+  - The **line hold check** shuts the valve after a spray and watches the pressure hold. After
+    the valve it would fall to nothing every time: a false P27 (leak). Without the check valve
+    the pressure leaks back through the pump: a false P27 too.
+- **Solenoid valve close to the nozzle.** Less hose after it means less dribble after it shuts,
+  and the spray starts and stops sooner.
+- **Nozzle** in the intake after the intercooler, pointing with the airflow. A nozzle with its
+  own check valve is a good extra: it stops intake vacuum and boost acting on the line.
+
+Prime a new line with **Prime the line** (Diag > Bench test), nozzle in a cup.
+
 ## With a Frogdash dash
 
 `WaterMethPCBFrogDash` speaks the dash's CAN protocol, exactly as the prototype board does:
 
 - **From the dash:** arming, tuning, the pump test, firmware updates and the start report all
   work as before. Manifold pressure and RPM come from the MegaSquirt broadcast.
-- **0x303:** line pressure (up to 127.5 psi, the contract's range).
+- **0x303:** line pressure (up to 127.5 psi, that frame's range). For older dashes.
+- **0x311** (contract extension 11), every 0.25 s: the board's own readings and checks:
+  - line pressure to 6553 psi in tenths, pump current, the 12 V supply, flow
+  - valve open, bench test on, priming
+  - the key-on pump check's result, a line that leaks down, pump current well over or under
+    its usual
+  - how many warnings and faults are active
+- **0x312**, every 1 s and at once on a change: the active trouble codes by number (the first
+  seven). The dash names them from the contract's table, which the host tests check against
+  `include/diag.h`.
+- **Bench test and relearn from the dash** (0x301 commands 0x08 and 0x09): the same bench test
+  as the Wi-Fi page's (valve, pump, both, prime; off after 30 s), and relearning the pump's
+  usual current. The dash shows all of it on Controls > Water / meth, in the **Water/meth
+  board** card, and alerts on a failed check (WMI-04) or any other code (WMI-05).
 - **0x300:** the flow status (OK, low flow, no flow).
 - **0x302:** the pump's own faults are sent with the contract's existing codes, so the dash's
   alerts and event log show them:
@@ -231,10 +268,32 @@ The pump's current is measured on every 20 ms pass (5 mΩ shunt, INA240, 0.1 V p
 
 Connect it to the dash's bus at 500 kbit/s.
 
-**Before the car uses it:** the dash's firmware updates still send the `watermeth-latest`
-(prototype) image. The PCB refuses that image: the update then fails with "check failed" and
-the running firmware is kept. The dash needs to learn to send `WaterMethPCBFrogDash.bin` to a
-PCB.
+### Keeping the prototype board for oil and fuel pressure
+
+The PCB has no oil or fuel pressure inputs. To keep them, leave the ESP32 prototype board on
+the bus as an **engine pressure node**: flash it with `WaterMethPrototypeV2-PressureNode`
+(over USB). It then:
+
+- reads oil pressure (GPIO2) and fuel pressure (GPIO4), as the prototype firmware did;
+- sends them on `0x313` every 250 ms (contract extension 12), and nothing else;
+- never drives its pump output, takes no commands, and answers no CAN firmware update (the
+  PCB answers those).
+
+The PCB's Frogdash build passes both readings on in its `0x303`, so the dash's oil and fuel
+gauges read them as they did from the prototype. A reading the node has not sent for 1 s goes
+to the dash as "no reading". The node's serial monitor (115200) prints both once a second, and
+its warning LED (GPIO16) lights while a sender reads out of range or CAN is not working.
+
+**Swapping over:** unplug the pump, valve, tank switch, line sensor and intake air sensors from
+the prototype (they move to the PCB), keep its oil and fuel senders and CAN, flash it with
+`pio run -e WaterMethPrototypeV2-PressureNode -t upload`, and flash the PCB with
+`WaterMethPCBFrogDash`. Both stay on the same CAN bus.
+
+**Firmware over CAN from the dash:** on the dash's `watermeth-pcb-update` branch, the
+water/meth row under Software & power has a **Board** button: set it to **PCB** and Install
+sends `WaterMethPCBFrogDash` from the `watermeth-pcb-latest` release. Dash software without it
+sends the prototype's image, which the PCB refuses ("check failed"), keeping the firmware it
+runs.
 
 ## Firmware updates
 

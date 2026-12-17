@@ -93,7 +93,14 @@ extern "C" bool verifyRollbackLater() { return true; }
 #ifndef CAN_PROTOCOL_HAS_METH_BLACK_BOX
 #error "Update DIYComfortControlModule: the shared CAN contract needs the water/meth black box (extension 9)."
 #endif
+#ifndef CAN_PROTOCOL_HAS_ENGINE_PRESSURE_NODE
+#error "Update DIYComfortControlModule: the shared CAN contract needs the engine pressure node (extension 12)."
+#endif
+#ifndef CAN_PROTOCOL_HAS_METH_BOARD_STATUS
+#error "Update DIYComfortControlModule: the shared CAN contract needs the water/meth board status (extension 11)."
+#endif
 static_assert(meth_tune::kCount == can_protocol::meth_tune_setting::COUNT, "meth_tune.h does not match the shared CAN contract");
+static_assert(diag::kCodeCount == can_protocol::meth_board_code::COUNT, "diag.h does not match the shared CAN contract's board codes");
 static_assert(black_box::kSampleBytes == can_protocol::meth_black_box::SAMPLE_BYTES &&
               black_box::kSlots == can_protocol::meth_black_box::MAX_SAMPLES, "black_box.h does not match the shared CAN contract");
 #endif
@@ -685,6 +692,32 @@ void benchOff(const char *why = "switched off") {
   benchValve = false;
 }
 
+// Bench test: the pump at pumpPct (0 = off) and the valve open or shut. Both off ends it. Every call
+// starts the 30 s again. prime: pump and valve on until the line pressure holds steady (or 10 s).
+// Both builds: the stand-alone page's /api/bench, and the dash's meth_command::BENCH.
+const char *benchSet(int pumpPct, bool valveOn, bool prime, uint32_t now) {
+  if (prime) { pumpPct = 100; valveOn = true; }
+  if (pumpPct <= 0 && !valveOn) { benchOff(); return nullptr; }
+  if (config.mode != InjectionMode::Off) return "disarm first";
+  if (guard.hold() == pump_guard::kSupplyLow) return "12 V supply low: power the board on pins 4/9";
+  if (crashHold || !guard.allows() || watchdogFault != diag::kNone || taskHold) return "clear the fault first";
+  if (pumpPct > 0 && config.tankProtectionEnabled && floatSensor.isLow()) return "the tank is low";
+  if (ecuData.rpmFresh(now) && ecuData.rpm > 0) return "not with the engine running";
+  manualTestActive = false;
+  manualTestDuty = 0;
+  if (!benchActive) {
+    benchRun = BenchRun();
+    benchRun.startMs = now;
+  }
+  benchActive = true;
+  benchPrime = prime;
+  primeSteadySinceMs = 0;
+  benchPumpPct = static_cast<uint8_t>(pumpPct > 100 ? 100 : pumpPct);
+  benchValve = valveOn;
+  benchStartMs = now;
+  return nullptr;
+}
+
 uint8_t idleHoldFor(const ControlResult &result) {
   if (config.mode == InjectionMode::Off) return meth_tune::kHoldDisarmed;
   if (crashHold || !guard.allows() || watchdogFault != diag::kNone || taskHold) return meth_tune::kHoldFault;
@@ -765,6 +798,13 @@ fw::Receiver<OtaFlash, fw::RomInflate> updater(fw::TARGET_WATER_METH, METH_FW_BU
 
 uint8_t tuneReportNext = 0;
 uint32_t lastStateTxMs = 0, lastExtTxMs = 0, lastKnockTxMs = 0, lastTuneStatusTxMs = 0, lastTuneTempsTxMs = 0;
+uint32_t lastBoardTxMs = 0, lastCodesTxMs = 0;   // Extension 11: the board's readings and its active codes
+// Extension 12: oil and fuel pressure from the engine pressure node (the prototype board),
+// passed on in this board's 0x303 so the dash shows them as it did from the prototype.
+can_protocol::EnginePressureNode pressureNode;
+uint32_t pressureNodeMs = 0;
+bool pressureNodeHeard = false;
+uint8_t codesSent[8] = {0xFF};                   // The last active-codes frame's bytes: resent at once on a change
 uint32_t lastCommandMs = 0;
 bool commandSeen = false;
 uint16_t runtimeRpm = 0;
@@ -933,6 +973,24 @@ void handleCommand(uint8_t len, const uint8_t *data, uint32_t now) {
     clearFaults();
     faultReported = pump_guard::kNone;
     break;
+  case can_protocol::meth_command::BENCH:   // Extension 11: pump %, meth_bench_flag bits
+    if (len < 3) { status = ack::INVALID_LENGTH; break; }
+    {
+      namespace bf = can_protocol::meth_bench_flag;
+      const char *problem = benchSet(data[1], (data[2] & bf::VALVE) != 0, (data[2] & bf::PRIME) != 0, now);
+      if (problem) {
+        Serial.printf("CAN: bench test refused: %s\n", problem);
+        status = ack::VALUE_CLAMPED;   // Refused, as the pump test is: the value says 0
+        value = 0;
+      } else {
+        value = benchPumpPct;
+      }
+    }
+    break;
+  case can_protocol::meth_command::RELEARN_PUMP_CURRENT:
+    currentTrend.relearn();
+    saveUsualAmps(0.0f);
+    break;
   default:
     status = ack::UNSUPPORTED_COMMAND;   // Knock commands too: this board has no knock input.
     break;
@@ -977,6 +1035,18 @@ void drainCan(uint32_t now) {
       runtimeRpm = static_cast<uint16_t>(rx.data[0] | (rx.data[1] << 8));
       runtimeRpmValid = rx.len < 4 || (rx.data[3] & 1U);
       runtimeRpmMs = now;
+      continue;
+    }
+    if (id == can_protocol::ID_ENGINE_PRESSURE_NODE) {
+      can_protocol::CanFrame f{};
+      f.id = id;
+      f.dlc = rx.len;
+      memcpy(f.data, rx.data, rx.len > 8 ? 8 : rx.len);
+      if (can_protocol::unpackEnginePressureNode(f, pressureNode)) {
+        if (!pressureNodeHeard) Serial.println(F("CAN: engine pressure node heard: oil and fuel pressure go out on 0x303"));
+        pressureNodeHeard = true;
+        pressureNodeMs = now;
+      }
       continue;
     }
     if (id == can_protocol::ID_ENGINE_METH_COMMAND) { commandSeen = true; lastCommandMs = now; handleCommand(rx.len, rx.data, now); }
@@ -1121,9 +1191,52 @@ void sendTelemetry(uint32_t now) {
     can_protocol::EngineSensorExt ext{};
     ext.meth_pressure_psi_x2 = board.lineValid ? can_protocol::clampU8(static_cast<int>(board.linePsi * 2.0f + 0.5f)) : 0;
     namespace af = can_protocol::analog_sensor_fault;
-    ext.analog_fault_flags = af::OIL | af::FUEL | af::BOOST_REF | af::IAT | af::ENGINE_BAY | af::AMBIENT | af::CABIN;
+    ext.analog_fault_flags = af::BOOST_REF | af::IAT | af::ENGINE_BAY | af::AMBIENT | af::CABIN;
     if (!board.lineValid) ext.analog_fault_flags |= af::METH;
+    // Oil and fuel from the engine pressure node, while it is heard; else no reading.
+    const bool nodeFresh = pressureNodeHeard && !elapsed(now, pressureNodeMs, can_protocol::ENGINE_PRESSURE_NODE_TIMEOUT_MS);
+    const bool oilOk = nodeFresh && pressureNode.oil_psi >= 0.0f, fuelOk = nodeFresh && pressureNode.fuel_psi >= 0.0f;
+    ext.oil_pressure_psi_x2 = oilOk ? can_protocol::clampU8(static_cast<int>(pressureNode.oil_psi * 2.0f + 0.5f)) : 0;
+    ext.fuel_pressure_psi_x2 = fuelOk ? can_protocol::clampU8(static_cast<int>(pressureNode.fuel_psi * 2.0f + 0.5f)) : 0;
+    if (!oilOk) ext.analog_fault_flags |= af::OIL;
+    if (!fuelOk) ext.analog_fault_flags |= af::FUEL;
     send(can_protocol::packEngineSensorExt(ext));
+  }
+  // Extension 11: the board's own readings and checks, and its active codes.
+  if (elapsed(now, lastBoardTxMs, can_protocol::METH_BOARD_STATUS_TX_MS)) {
+    lastBoardTxMs = now;
+    namespace bfl = can_protocol::meth_board_flag;
+    namespace ko = can_protocol::meth_board_keyon;
+    can_protocol::MethBoardStatus b;
+    b.line_psi = board.lineValid ? board.linePsi : -1.0f;   // Valid only with a sensor set up
+    b.pump_amps = board.amps;
+    b.supply_v = board.supplyV;
+    b.flow_ml_min = meter.flowMlMin();
+    b.fluid_left_pct = -1;   // The tank is the dash's to count on this build
+    uint8_t f = 0;
+    if (valveOpen) f |= bfl::VALVE_OPEN;
+    if (benchActive) f |= bfl::BENCH;
+    if (benchActive && benchPrime) f |= bfl::PRIMING;
+    if (holdCheck.leaking()) f |= bfl::LINE_LEAK;
+    if (currentTrend.trend() == pump_health::kTrendHigh) f |= bfl::CURRENT_HIGH;
+    if (currentTrend.trend() == pump_health::kTrendLow) f |= bfl::CURRENT_LOW;
+    b.flags = f;
+    const uint8_t k = keyOnCheck.result();
+    b.keyon = k == pump_health::kKeyOnPassed ? ko::PASSED : k == pump_health::kKeyOnNoPressure ? ko::NO_PRESSURE
+              : k == pump_health::kKeyOnRunning ? ko::RUNNING : ko::NOT_RUN;
+    b.warnings = codes.activeOfSeverity(diag::kWarning);
+    b.faults = codes.activeOfSeverity(diag::kFault);
+    send(can_protocol::packMethBoardStatus(b));
+  }
+  {
+    uint8_t active[diag::kCodeCount];
+    uint8_t n = 0;
+    for (uint8_t c = 1; c < diag::kCodeCount; ++c) if (codes.entry(c).active) active[n++] = c;
+    const can_protocol::CanFrame cf = can_protocol::packMethBoardCodes(active, n);
+    if ((memcmp(cf.data, codesSent, 8) != 0 || elapsed(now, lastCodesTxMs, can_protocol::METH_BOARD_CODES_TX_MS)) && send(cf)) {
+      lastCodesTxMs = now;
+      memcpy(codesSent, cf.data, 8);
+    }
   }
   if (elapsed(now, lastKnockTxMs, 50)) {
     lastKnockTxMs = now;
@@ -1589,30 +1702,6 @@ const char *startTest(uint8_t seconds, uint32_t now) {
   return nullptr;
 }
 
-// Bench test: the pump at pumpPct (0 = off) and the valve open or shut. Both off ends it. Every call
-// starts the 30 s again. prime: pump and valve on until the line pressure holds steady (or 10 s).
-const char *benchSet(int pumpPct, bool valveOn, bool prime, uint32_t now) {
-  if (prime) { pumpPct = 100; valveOn = true; }
-  if (pumpPct <= 0 && !valveOn) { benchOff(); return nullptr; }
-  if (config.mode != InjectionMode::Off) return "disarm first";
-  if (guard.hold() == pump_guard::kSupplyLow) return "12 V supply low: power the board on pins 4/9";
-  if (crashHold || !guard.allows() || watchdogFault != diag::kNone || taskHold) return "clear the fault first";
-  if (pumpPct > 0 && config.tankProtectionEnabled && floatSensor.isLow()) return "the tank is low";
-  if (ecuData.rpmFresh(now) && ecuData.rpm > 0) return "not with the engine running";
-  manualTestActive = false;
-  manualTestDuty = 0;
-  if (!benchActive) {
-    benchRun = BenchRun();
-    benchRun.startMs = now;
-  }
-  benchActive = true;
-  benchPrime = prime;
-  primeSteadySinceMs = 0;
-  benchPumpPct = static_cast<uint8_t>(pumpPct > 100 ? 100 : pumpPct);
-  benchValve = valveOn;
-  benchStartMs = now;
-  return nullptr;
-}
 
 // Sets a setting by name from the value as shown (with its decimals). nullptr on success.
 const char *setByName(const char *name, float shown, uint16_t &applied) {
