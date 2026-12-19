@@ -35,6 +35,7 @@
 #include "app_config.h"
 #include "can_contract/can_protocol.h"
 #include "can_contract/firmware_update.h"
+#include "can_contract/engine_sensors.h"
 #include "ecu_broadcast.h"
 #include "injection_controller.h"
 #include "knock_agc.h"
@@ -67,6 +68,12 @@
 #define ESP32_KNOCK 0
 #endif
 constexpr bool kKnockOn = ESP32_KNOCK != 0;
+#ifndef ENGINE_SENSORS_ONLY
+#define ENGINE_SENSORS_ONLY 0
+#endif
+constexpr bool kEngineSensors = ENGINE_SENSORS_ONLY != 0;
+constexpr uint8_t kFirmwareTarget = kEngineSensors ? can_protocol::firmware::TARGET_ENGINE_SENSORS
+                                                 : can_protocol::firmware::TARGET_WATER_METH;
 
 // Bench only (environment WaterMethPrototypeV2-SafetyTest): serial commands that make this firmware
 // fail on purpose, one way at a time, to watch it recover. Never in the car's build.
@@ -440,6 +447,7 @@ constexpr int32_t kPumpKeeperMs = 250;
 RTC_NOINIT_ATTR reset_guard::Record resetRecord;
 
 void setPump(float dutyPercent) {
+  if (kEngineSensors) dutyPercent = 0.0f;  // Compile-time interlock, including tests and restored settings.
   if (!(dutyPercent > 0.0f)) dutyPercent = 0.0f;
   if (dutyPercent > 100.0f) dutyPercent = 100.0f;
   pumpDutyPercent = dutyPercent;
@@ -634,7 +642,7 @@ bool initCanBus() {
     spiStarted = true;
   }
   bool ok = mcp.reset() == MCP2515::ERROR_OK && mcp.setBitrate(CAN_500KBPS, MCP_8MHZ) == MCP2515::ERROR_OK &&
-            mcp.setFilterMask(MCP2515::MASK0, false, 0x7F0) == MCP2515::ERROR_OK &&
+            mcp.setFilterMask(MCP2515::MASK0, false, kEngineSensors ? 0x7E0 : 0x7F0) == MCP2515::ERROR_OK &&
             mcp.setFilterMask(MCP2515::MASK1, false, 0x7FC) == MCP2515::ERROR_OK &&
             mcp.setFilter(MCP2515::RXF0, false, 0x300) == MCP2515::ERROR_OK &&
             mcp.setFilter(MCP2515::RXF1, false, fw::ID_COMMAND) == MCP2515::ERROR_OK &&
@@ -702,6 +710,8 @@ void canReceiveTask(void *) {
 // bus). Still waiting after that means nobody is acknowledging: it is dropped, this call
 // reports the failure, and later frames are not waited for until one gets out again.
 bool transmitCanFrame(const can_protocol::CanFrame &frame, const char *label) {
+  const uint16_t outputId = kEngineSensors ? can_protocol::engine_sensors::outputId(frame.id) : frame.id;
+  if (!outputId) return true;  // Sensor-only firmware never publishes water/meth telemetry.
   if (!canOnline || xSemaphoreTake(canLock, pdMS_TO_TICKS(10)) != pdTRUE) return false;
   bool left = true;
   const uint32_t start = micros();
@@ -714,7 +724,7 @@ bool transmitCanFrame(const can_protocol::CanFrame &frame, const char *label) {
   }
   txStuck = !left;
   can_frame out{};
-  out.can_id = frame.id;
+  out.can_id = outputId;
   out.can_dlc = frame.dlc > 8 ? 8 : frame.dlc;
   memcpy(out.data, frame.data, out.can_dlc);
   // The library's result only says whether the frame had already lost the bus once.
@@ -1016,6 +1026,16 @@ uint16_t currentEngineRpm(uint32_t now) {
 }
 
 void handleCanFrame(unsigned long id, byte len, const byte *data) {
+  if (kEngineSensors) {
+    if (id == can_protocol::engine_sensors::COMMAND) {
+      if (!len || !can_protocol::engine_sensors::knockCommand(data[0])) return;
+      id = can_protocol::ID_ENGINE_METH_COMMAND;
+    } else if (id == can_protocol::ID_METH_CONFIG_REQUEST) {
+      if (!can_protocol::engine_sensors::knockSettingsRequest(len, data)) return;   // Asks for the knock settings: answered below
+    } else if (id != can_protocol::ID_ENGINE_RUNTIME && id != can_protocol::ID_MASTER_HEARTBEAT) {
+      return;  // In particular, ignore every pump, meth tuning and combined-board command.
+    }
+  }
   const uint32_t now = millis();
   if (id == can_protocol::ID_MASTER_HEARTBEAT) {
     markMasterActivity(now);
@@ -1325,17 +1345,36 @@ struct OtaFlash {
   esp_ota_handle_t handle = 0;
   const esp_partition_t *slot = nullptr;
   bool open = false;
+#if ENGINE_SENSORS_ONLY
+  can_protocol::engine_sensors::MarkFinder mark;   // Only this module's own image may be started (finish())
+#endif
   bool begin(uint32_t size) {
+#if ENGINE_SENSORS_ONLY
+    mark.reset();
+#endif
     slot = esp_ota_get_next_update_partition(nullptr);
     if (!slot || size > slot->size) return false;
     open = esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &handle) == ESP_OK;
     return open;
   }
-  bool write(const uint8_t *data, uint32_t length) { return open && esp_ota_write(handle, data, length) == ESP_OK; }
+  bool write(const uint8_t *data, uint32_t length) {
+    if (!open || esp_ota_write(handle, data, length) != ESP_OK) return false;
+#if ENGINE_SENSORS_ONLY
+    mark.feed(data, length);
+#endif
+    return true;
+  }
   bool finish() {
     if (!open) return false;
     open = false;
-    return esp_ota_end(handle) == ESP_OK && esp_ota_set_boot_partition(slot) == ESP_OK;
+    if (esp_ota_end(handle) != ESP_OK) return false;
+#if ENGINE_SENSORS_ONLY
+    if (!mark.found()) {
+      Serial.println(F("UPDATE: not an engine sensor image; refused"));
+      return false;
+    }
+#endif
+    return esp_ota_set_boot_partition(slot) == ESP_OK;
   }
   void abort() {
     if (open) esp_ota_abort(handle);
@@ -1345,11 +1384,12 @@ struct OtaFlash {
 };
 OtaFlash otaFlash;
 // The ROM's decompressor: the dash sends compressed blocks (firmware_update.h version 2).
-fw::Receiver<OtaFlash, fw::RomInflate> updater(fw::TARGET_WATER_METH, METH_FW_BUILD, otaFlash);
+fw::Receiver<OtaFlash, fw::RomInflate> updater(kFirmwareTarget, METH_FW_BUILD, otaFlash);
 uint32_t restartAtMs = 0;
 constexpr uint32_t kTrialMs = 90000;   // Unconfirmed after this long: back to the previous firmware.
 
 bool injectionNeeded(uint32_t now) {
+  if (kEngineSensors) return false;
   if (pumpDutyPercent > 0.0f || manualTestActive) return true;
   if (config.mode == InjectionMode::Off || !ecuData.mapFresh(now)) return false;
   const float boostPsi = (ecuData.mapKpa - config.map.baroKpa) * kPsiPerKpa;
@@ -1369,13 +1409,13 @@ void handleUpdateFrame(const RxFrame &rx, uint32_t now) {
   in.id = rx.id;
   in.dlc = 8;
   memcpy(in.data, rx.data, 8);
-  if (in.data[0] == fw::BEGIN && in.data[1] == fw::TARGET_WATER_METH && in.data[5] == fw::MAGIC_0 &&
+  if (in.data[0] == fw::BEGIN && in.data[1] == kFirmwareTarget && in.data[5] == fw::MAGIC_0 &&
       in.data[6] == fw::MAGIC_1 && injectionNeeded(now)) {
-    transmitCanFrame(fw::packAck(fw::TARGET_WATER_METH, fw::BEGIN, fw::STATUS_BUSY), "0x681");
+    transmitCanFrame(fw::packAck(kFirmwareTarget, fw::BEGIN, fw::STATUS_BUSY), "0x681");
     return;
   }
-  if (in.data[0] == fw::RESTART && in.data[1] == fw::TARGET_WATER_METH && injectionNeeded(now)) {
-    transmitCanFrame(fw::packAck(fw::TARGET_WATER_METH, fw::RESTART, fw::STATUS_BUSY), "0x681");
+  if (in.data[0] == fw::RESTART && in.data[1] == kFirmwareTarget && injectionNeeded(now)) {
+    transmitCanFrame(fw::packAck(kFirmwareTarget, fw::RESTART, fw::STATUS_BUSY), "0x681");
     return;   // Not while injecting: asked again once the car is parked
   }
   fw::Action action = fw::Action::NONE;
@@ -1386,7 +1426,7 @@ void handleUpdateFrame(const RxFrame &rx, uint32_t now) {
   if (action == fw::Action::CONFIRMED) Serial.println(F("UPDATE: new firmware confirmed by the dash"));
   if (action == fw::Action::RESTART) {
     Serial.println(F("UPDATE: firmware received and checked; restarting into it"));
-    restartAtMs = (now + 300) | 1;
+    restartAtMs = (millis() + 300) | 1;
   }
 }
 
@@ -1553,8 +1593,22 @@ void serviceCanBus(uint32_t now,
   }
 
   if (!serviceCanHealth(now)) return;
-  sendStartReportOnce(now);
-  serviceBlackBoxSend(now);
+  if (!kEngineSensors) {
+    sendStartReportOnce(now);
+    serviceBlackBoxSend(now);
+  }
+  if (kEngineSensors) {
+    static uint32_t pressureSentMs = 0;
+    static uint8_t sequence = 0;
+    if (elapsed(now, pressureSentMs, can_protocol::ENGINE_PRESSURE_NODE_TX_MS)) {
+      pressureSentMs = now;
+      can_protocol::EnginePressureNode node;
+      node.oil_psi = readings.oilPressureValid ? readings.oilPressurePsi : -1.0f;
+      node.fuel_psi = readings.fuelPressureValid ? readings.fuelPressurePsi : -1.0f;
+      node.sequence = sequence++;
+      transmitCanFrame(can_protocol::packEnginePressureNode(node), "0x313");
+    }
+  }
   applyCanCommandTimeout(now);
   // Received frames were already handled by drainCanFrames() at the top of loop().
 
@@ -2126,6 +2180,7 @@ void setup() {
   }
 
   Serial.begin(config.serialBaud);
+  if (kEngineSensors) Serial.printf("BOOT: %s, target 4, pump disabled\n", can_protocol::engine_sensors::IMAGE_MARK);
 #if ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
   // The USB serial waits up to 100 ms per print for a computer that is plugged in but
   // not reading (the serial monitor closed). The once-a-second report and the spectrum
@@ -2257,7 +2312,7 @@ void loop() {
     setPump(0.0f);
     if (injectionNeeded(now)) {
       updater.cancel();
-      transmitCanFrame(fw::packAck(fw::TARGET_WATER_METH, fw::ABORT, fw::STATUS_BUSY), "0x681");
+      transmitCanFrame(fw::packAck(kFirmwareTarget, fw::ABORT, fw::STATUS_BUSY), "0x681");
       Serial.println(F("UPDATE: boost is near; transfer dropped, running firmware kept"));
     } else {
       if (updater.expired(now)) Serial.println(F("UPDATE: transfer abandoned: the dash went quiet"));
@@ -2314,6 +2369,12 @@ void loop() {
   const uint16_t rpm = currentEngineRpm(now);
 
   if (kKnockOn) serviceKnock(now, readings, rpm);
+
+  if (kEngineSensors) {
+    config.mode = InjectionMode::Off;
+    manualTestActive = false;
+    manualTestDuty = 0;
+  }
 
   // ---- Pump test and injection ----
   applyCanCommandTimeout(now);

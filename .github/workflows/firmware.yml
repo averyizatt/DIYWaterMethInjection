@@ -105,12 +105,33 @@ jobs:
           python3 - <<'EOF'
           import hashlib, json, os, pathlib
           data = pathlib.Path('out/watermeth-firmware.bin').read_bytes()
+          assert b'ENGINE-SENSORS' not in data and b'WMPCB-REVD' not in data   # The dash refuses a file with another board's mark.
           assert 0 < len(data) <= 0x330000, len(data)   # Must fit one application slot.
           manifest = {'build': os.environ['BUILD'], 'size': len(data),
                       'sha256': hashlib.sha256(data).hexdigest(), 'commit': os.environ['GITHUB_SHA'],
                       'version': os.environ.get('RELEASE', '')}
           pathlib.Path('out/watermeth-firmware.json').write_text(json.dumps(manifest) + '\n')
           print(manifest)
+          EOF
+
+      - name: Build and package the engine sensor prototype
+        working-directory: DIYWaterMethInjection
+        run: |
+          # Also compile with knock listening enabled; the published default preserves
+          # ESP32_KNOCK=0 until the amplifier is validated on the bench.
+          PLATFORMIO_BUILD_FLAGS="-DESP32_KNOCK=1" pio run -e EngineSensorsPrototype
+          PLATFORMIO_BUILD_FLAGS="-DMETH_FW_BUILD=0x$BUILD" pio run -e EngineSensorsPrototype
+          cp .pio/build/EngineSensorsPrototype/firmware.bin out/engine-sensors-firmware.bin
+          python3 - <<'EOF'
+          import hashlib, json, os, pathlib
+          data = pathlib.Path('out/engine-sensors-firmware.bin').read_bytes()
+          assert b'ENGINE-SENSORS-DEVKITC1-IMAGE-1' in data and b'WMPCB-REVD' not in data
+          assert 0 < len(data) <= 0x330000
+          manifest = {'build': os.environ['BUILD'], 'size': len(data),
+                      'sha256': hashlib.sha256(data).hexdigest(), 'commit': os.environ['GITHUB_SHA'],
+                      'version': os.environ.get('RELEASE', ''), 'target': 4,
+                      'board': 'devkitc-1', 'image': 'EngineSensorsPrototype'}
+          pathlib.Path('out/engine-sensors-firmware.json').write_text(json.dumps(manifest) + '\n')
           EOF
 
       # The PCB's two builds (docs/PCB.md). Copied out at once, like the prototype's image.
@@ -161,3 +182,8 @@ jobs:
           gh release view watermeth-pcb-latest >/dev/null 2>&1 || gh release create watermeth-pcb-latest             --title "Water/meth PCB firmware (latest build)" --latest=false             --notes "Built automatically from main, for the water/meth controller PCB (rev D, XIAO ESP32-S3). WaterMethPCBStandalone.bin: any car, set up from a phone over the board's Wi-Fi. WaterMethPCBFrogDash.bin: for a Frogdash dash. Flash by USB the first time (docs/PCB.md)."
           gh release upload watermeth-pcb-latest out/WaterMethPCBFrogDash.bin out/WaterMethPCBStandalone.bin --clobber
           gh release upload watermeth-pcb-latest out/WaterMethPCBFrogDash.json out/WaterMethPCBStandalone.json --clobber
+          gh release view engine-sensors-latest >/dev/null 2>&1 || gh release create engine-sensors-latest \
+            --title "Engine sensor prototype firmware (latest build)" --latest=false \
+            --notes "DevKitC-1 oil/fuel pressure and knock, CAN firmware target 4. Pump disabled. First role change by USB."
+          gh release upload engine-sensors-latest out/engine-sensors-firmware.bin --clobber
+          gh release upload engine-sensors-latest out/engine-sensors-firmware.json --clobber
